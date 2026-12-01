@@ -140,7 +140,8 @@ def refuse_different_environment(running_prefix: str, selected_prefix: str, sele
 # ---------------------------------------------------------------------------
 # Disk preflight: the gate's own retained setup rule, read from actual telemetry.
 # ---------------------------------------------------------------------------
-# Provenance: `_orchestra/hub-lead/fleet-gates-20261108/setup-preflight-r1.json`, the 2026-11-08
+# Provenance: `_orchestra/developer-media/hub-studio-kh/lead/fleet-gates-20261108/setup-preflight-r1.json`
+# (moved there with the lead folders on 2026-11-19; the path below follows it), the 2026-11-08
 # fleet-gates setup (recorded beside `GATE PREFLIGHT: ok` probes for this same runner), which
 # ran exactly this start rule from `setup-preflight.py`: `ok = (free - budget) >= floor` —
 # i.e. free must cover the budget AND leave the floor standing afterwards. Budget and floor are
@@ -159,8 +160,9 @@ def refuse_different_environment(running_prefix: str, selected_prefix: str, sele
 # bytes + configured reserve + floor preserved — never a guessed peak. The 50 GB cleanup
 # trigger and the 25 GB start floor are neither requirement here. Missing or unreadable
 # telemetry is a loud refusal, never a guessed number.
-DISK_TELEMETRY = str(Path.home() / 'Developer' / '_orchestra' / 'hub-lead'
-                     / 'fleet-gates-20261108' / 'setup-preflight-r1.json')
+DISK_TELEMETRY = str(Path.home() / 'Developer' / '_orchestra' / 'developer-media'
+                     / 'hub-studio-kh' / 'lead' / 'fleet-gates-20261108'
+                     / 'setup-preflight-r1.json')
 HEAVY_KINDS = ('unittest', 'regressions', 'voice', 'pytest')
 
 
