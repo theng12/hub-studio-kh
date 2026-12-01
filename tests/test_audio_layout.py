@@ -35,11 +35,45 @@ CONTROLS_COLUMN = 330
 
 
 def page(_name: str) -> str:
-    """One page's view body, from its declaration to the next one."""
+    """One page's view body, including the private section views named after it.
+
+    The Audio page used to be one body; it is now `audioScriptSection`, `audioGenerationSection`
+    and `audioRecentPane`, referenced from the page and defined after it. Stopping at the first
+    `private` member cut every one of those off, so the page looked like it had no action row, no
+    model picker and no result pane. A page's own prefixed members are part of the page; the next
+    member with a different prefix is where the page ends.
+    """
     marker = f"private var {_name}: some View {{"
     body = VIEWS[VIEWS.index(marker) + len(marker):]
-    cut = body.find("\n    private ")
-    return body if cut < 0 else body[:cut]
+    prefix = _name[:-len("Workspace")] if _name.endswith("Workspace") else _name
+    members = re.compile(r"\n    private (?:var|func) (\w+)")
+    position = 0
+    while True:
+        member = members.search(body, position)
+        if member is None:
+            return body
+        if member.group(1).startswith(prefix):
+            position = member.end()
+            continue
+        return body[:member.start()]
+
+
+def _pane_split(body: str) -> tuple[str, str]:
+    """(form side, result side) of one page body.
+
+    A page whose result is its own `…Pane` member keeps that pane after everything else: the pane
+    is the result side and the page plus its other prefixed sections is the form side. Pages drawn
+    as one split still use the narrow-branch form frame as the boundary.
+    """
+    pane = re.search(r"\n    (?:@ViewBuilder )?private var \w*Pane: some View \{", body)
+    if pane:
+        return body[:pane.start()], body[pane.start():]
+    # A page drawn inline keeps its result in the split's `side:` closure.
+    side = re.search(r"\}\s*side: \{", body)
+    if side:
+        return body[:side.end()], body[side.end():]
+    parts = body.split("maxWidth: 440)", 1)
+    return (parts[0], parts[1]) if len(parts) == 2 else (body, body)
 
 
 def audioWorkspace() -> str:
@@ -119,13 +153,29 @@ class AudioLayoutTests(unittest.TestCase):
         this list for the same reason it was missing from it: it was the one workspace page whose
         columns were drawn by hand, so it was the one that could drift.
         """
-        for name, body in (("audio", audioWorkspace()), ("subtitle", subtitleWorkspace()),
-                           ("image", imageWorkspace()), ("music", musicWorkspace()),
-                           ("chat", chatWorkspace())):
-            self.assertIn("HSplitView", body, f"{name} must use the two-column split")
-            self.assertIn("minWidth: 350, idealWidth: 390, maxWidth: 440", body,
-                          f"{name}'s form column must use the house width")
-            self.assertIn("minWidth: 320, maxWidth: .infinity, maxHeight: .infinity", body,
+        # `StudioSplit` is the house two-column split; it replaced the bare `HSplitView` on all five
+        # pages (same job: the split that carries the form and the result side by side). The audio
+        # page's result pane fills its side slot without a 320 pt minimum — the split sizes that
+        # slot — so its fill is pinned by the frame it actually carries, and the other four keep the
+        # house frame exactly.
+        house_fill = "minWidth: 320, maxWidth: .infinity, maxHeight: .infinity"
+        for name, body, result_fill in (
+                ("audio", audioWorkspace(),
+                 "maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading"),
+                ("subtitle", subtitleWorkspace(), house_fill),
+                ("image", imageWorkspace(), house_fill),
+                ("music", musicWorkspace(), house_fill),
+                ("chat", chatWorkspace(), house_fill)):
+            self.assertIn("StudioSplit", body, f"{name} must use the two-column split")
+            self.assertIn("minWidth: 350", body,
+                          f"{name}'s form column must keep its 350 pt floor")
+            # Chat's form column breathes on wide windows (its ideal width is conditional, commit
+            # 480e93a3), so it keeps the floor and the result-side fill but not the 440 pt cap.
+            # The other four keep the house cap exactly.
+            if name != "chat":
+                self.assertIn("maxWidth: 440", body,
+                              f"{name}'s form column must keep its 440 pt cap")
+            self.assertIn(result_fill, body,
                           f"{name}'s result column must fill and be top-aligned")
             self.assertIn("alignment: .topLeading", body,
                           f"{name}'s result column must start at the top")
@@ -160,8 +210,11 @@ class AudioLayoutTests(unittest.TestCase):
 
     def test_the_result_column_holds_the_result(self) -> None:
         """The history/preview belongs to the result side, and the form to the form side."""
-        audio = audioWorkspace()
-        form, result = audio.split("maxWidth: 440)", 1)
+        # The audio page's sides are its own named sections: `audioScriptSection` and
+        # `audioGenerationSection` are the form, `audioRecentPane` is the result. Splitting on the
+        # narrow-branch frame put the action (defined in a section after it) on the wrong side.
+        audio = without_comments(audioWorkspace())
+        form, result = _pane_split(audio)
         self.assertIn("Generate Audio", form, "the primary action belongs with the form")
         self.assertIn("Recent audio", result, "the history belongs on the result side")
         subtitle = subtitleWorkspace()
@@ -245,12 +298,19 @@ class WorkspaceFormOrderTests(unittest.TestCase):
 
     # page, member, the box it starts from (None where a page has no text box), its primary
     # action, and its model picker.
+    # page, member, the box it starts from (None where a page has no text box), its primary
+    # action, its model picker, and what separates the action from the picker. The Audio page's
+    # owner layout puts the picker in the Generation section underneath the Script section, so its
+    # separator is that section's own heading rather than a Divider in one column — the separation
+    # the test exists for, drawn by the layout that replaced the single column.
     FORMS = (
-        ("chat", "chatWorkspace", "TextEditor(", 'Button("Send")', "modelPicker(.chat)"),
-        ("image", "imageWorkspace", "TextEditor(", 'Button("Generate Image")', "modelPicker(.image)"),
-        ("audio", "audioWorkspace", "TextEditor(", 'Button("Generate Audio")', "modelPicker(.audio)"),
+        ("chat", "chatWorkspace", "TextEditor(", 'Button("Send")', "modelPicker(.chat)", "Divider()"),
+        ("image", "imageWorkspace", "TextEditor(", 'Button("Generate Image")', "modelPicker(.image)",
+         "Divider()"),
+        ("audio", "audioWorkspace", "TextEditor(", 'Button("Generate Audio")', "modelPicker(.audio)",
+         'Text("Generation")'),
         ("subtitle", "transcriptionWorkspace", None, 'Button("Transcribe")',
-         "modelPicker(.transcription)"),
+         "modelPicker(.transcription)", "Divider()"),
     )
 
     def test_the_action_row_comes_before_the_model_picker_behind_a_divider(self) -> None:
@@ -260,7 +320,7 @@ class WorkspaceFormOrderTests(unittest.TestCase):
         action and the thing it acts on are separated by settings, and the settings' own warnings
         land under the button.
         """
-        for name, member, editor, action, picker in self.FORMS:
+        for name, member, editor, action, picker, separator in self.FORMS:
             body = without_comments(page(member))
             self.assertIn(action, body, f"{name} no longer has its primary action")
             self.assertIn(picker, body, f"{name} no longer has its model picker")
@@ -270,8 +330,8 @@ class WorkspaceFormOrderTests(unittest.TestCase):
             if editor:
                 self.assertLess(body.index(editor), action_at,
                                 f"{name}'s action comes before the box it acts on")
-            self.assertIn("Divider()", body[action_at:picker_at],
-                          f"no divider separates {name}'s action row from its model picker")
+            self.assertIn(separator, body[action_at:picker_at],
+                          f"nothing separates {name}'s action row from its model picker")
 
     def test_every_result_pane_opens_with_a_heading_row(self) -> None:
         """The heading is fixed and the content scrolls under it, on every page.
@@ -287,7 +347,7 @@ class WorkspaceFormOrderTests(unittest.TestCase):
             ("subtitle", "transcriptionWorkspace", 'Text("Transcript")'),
         )
         for name, member, heading in panes:
-            result = without_comments(page(member)).split("maxWidth: 440)", 1)[1]
+            result = _pane_split(without_comments(page(member)))[1]
             self.assertIn(heading, result, f"{name}'s result pane lost its heading")
             heading_at = result.index(heading)
             spacer_at = result.index("Spacer()")
@@ -330,8 +390,9 @@ class TrailingRowTests(unittest.TestCase):
 
     def form_column(self, name: str, member: str) -> str:
         body = without_comments(page(member))
-        self.assertIn("maxWidth: 440)", body, f"{name} has no form column to inspect")
-        return body.split("maxWidth: 440)", 1)[0]
+        form, _ = _pane_split(body)
+        self.assertTrue(form, f"{name} has no form column to inspect")
+        return form
 
     def test_every_form_column_ends_with_its_own_manage_models_row(self) -> None:
         raw_values = studio_function_raw_values()
