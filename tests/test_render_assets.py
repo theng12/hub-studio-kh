@@ -14,6 +14,7 @@ import io
 import json
 import multiprocessing
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -317,7 +318,11 @@ def process_append(root: str, upload_id: str, data: bytes, started, done, output
 
 class RenderAssetStoreTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._trash_bucket = ROOT / "_trash" / f"render-assets-fd-tests-{uuid4().hex}"
+        # Not a `_trash`: one inside the checkout refuses the release gate's preflight, and
+        # this bucket used to be left behind once per run (170 of them by 2026-12-02). The
+        # store walks the absolute path with O_NOFOLLOW, so it must sit on a real chain —
+        # $TMPDIR is under the /var → /private/var symlink and fails.
+        self._trash_bucket = ROOT / ".build" / f"render-assets-fd-tests-{uuid4().hex}"
         self._trash_bucket.mkdir(parents=True, exist_ok=False)
         self.sandbox = Path(tempfile.mkdtemp(prefix="active-", dir=self._trash_bucket))
         self.root = self.sandbox / "store"
@@ -335,6 +340,7 @@ class RenderAssetStoreTest(unittest.TestCase):
                 errors.append(exc)
         if self.sandbox.exists() or self.sandbox.is_symlink():
             self.sandbox.rename(self._trash_bucket / "evidence")
+        shutil.rmtree(self._trash_bucket, ignore_errors=True)
         if errors:
             raise errors[0]
 

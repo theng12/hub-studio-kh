@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -37,10 +38,9 @@ class MoeQualificationLauncherTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        archive = PROJECT / "_trash" / "tests" / "moe-qualification-fixtures"
-        archive.mkdir(parents=True, exist_ok=True)
-        if cls.fixture_root.exists():
-            os.rename(cls.fixture_root, archive / f"{cls.fixture_root.name}-{uuid.uuid4().hex}")
+        # A `_trash` inside the checkout refuses the release gate's preflight. The fixture
+        # root lives under .build and is regenerable, so it is removed rather than archived.
+        shutil.rmtree(cls.fixture_root, ignore_errors=True)
 
     def setUp(self) -> None:
         self.module = load_helper()

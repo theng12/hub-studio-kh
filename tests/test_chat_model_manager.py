@@ -28,10 +28,10 @@ class _PreservedTemp(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="chat-model-manager-"))
 
     def tearDown(self) -> None:
-        if self.root.exists():
-            destination = ROOT / "_trash" / "tests" / f"chat-model-manager-{uuid.uuid4().hex}"
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(self.root), destination)
+        # A `_trash` inside the checkout refuses the release gate's preflight, and moving
+        # each run's temp dir there left one behind per test (20 per run). The directory
+        # is regenerable, so it is removed; a failure prints its own path.
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 def _manifest(package: str, model: str, revision: str, *, default: bool = False,
