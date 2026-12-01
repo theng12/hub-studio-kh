@@ -35,7 +35,7 @@ class AdmissionRequiresAStudioTests(unittest.TestCase):
     def _readiness(self, monitor):
         with mock.patch.object(standalone, "_model_catalog", lambda: CATALOG), \
              mock.patch.object(standalone, "_model_state",
-                               lambda manifest, catalog, mon, lane_contracts=None:
+                               lambda manifest, catalog, mon, lane_contracts=None, free_floors=None:
                                {"dispatch_state": "eligible"}):
             return standalone._submission_readiness(ENVELOPE, monitor)
 
