@@ -44,10 +44,11 @@ STALL_S = 20.0
 SEED0 = 42                  # image n uses seed SEED0 + n - 1; the old standalone 8 GB test used 42 too
 GUIDANCE = 1.0              # both models' own default (Z-Image-Turbo ignores it: distilled)
 
-# What Story Studio actually asks the Hub for (it sends no size or steps of its own: the model's published defaults apply -
-# components/image/app/backend/generation.py): 16:9 = 1280x720 for scenes and thumbnails alike, Z-Image-Turbo 9 steps, FLUX.2 Klein 4 steps.
+# What Story Studio actually asks the Hub for (it sends no size or steps of its own: each model's own published defaults apply -
+# components/image/app/backend/generation.py): Z-Image-Turbo 16:9 = 1280x720 at 9 steps, FLUX.2 Klein 16:9 small = 1024x576 at
+# 4 steps (Klein's 1280x720 was retired in hub 0253 and its default moved with it; the worker refuses the retired canvas).
 # --quick uses the small 16:9 size (1024x576) and 2 steps (the smallest the lane accepts): it proves the script works, nothing more.
-PROD_SIZE, QUICK_SIZE, QUICK_STEPS = (1280, 720), (1024, 576), 2
+QUICK_SIZE, QUICK_STEPS = (1024, 576), 2
 THUMB_PROMPT = ('YouTube sleep-story cover art, golden magical theme. Large elegant gold serif title text reading exactly "GOLDEN SLUMBER" '
                 'across the top. A moonlit enchanted forest with a winding path, glowing golden fireflies and drifting sparkles, deep '
                 'midnight-blue and gold palette, soft dreamy haze, cinematic, highly detailed.')
@@ -57,9 +58,11 @@ SCENE_PROMPT = ('A quiet moonlit village at the edge of a pine forest, snow on t
 # Smallest first is not the point here: thumbnails (Z-Image) then scenes (Klein), the order the owner named them. `repo` is the id Hub jobs use.
 MODELS = [
     dict(key="zimage", name="Z-Image-Turbo 4-bit", csv_model="Z-Image-Turbo", quant="4bit", role="thumbnail", steps=9,
-         pkg="z-image-turbo-mflux-4bit", repo="filipstrand/Z-Image-Turbo-mflux-4bit", prompt=THUMB_PROMPT, low_ram_below_gb=24),
+         size=(1280, 720), pkg="z-image-turbo-mflux-4bit", repo="filipstrand/Z-Image-Turbo-mflux-4bit",
+         prompt=THUMB_PROMPT, low_ram_below_gb=24),
     dict(key="klein", name="FLUX.2 Klein 4B 4-bit", csv_model="FLUX.2 Klein 4B", quant="4bit", role="scene", steps=4,
-         pkg="flux2-klein-4b-mlx-4bit", repo="AITRADER/FLUX2-klein-4B-mlx-4bit", prompt=SCENE_PROMPT, low_ram_below_gb=12),
+         size=(1024, 576), pkg="flux2-klein-4b-mlx-4bit", repo="AITRADER/FLUX2-klein-4B-mlx-4bit",
+         prompt=SCENE_PROMPT, low_ram_below_gb=12),
 ]
 # The old standalone 8 GB Z-Image-Turbo run (CHANGELOG, 2026-09-26, M1 8 GB, low-RAM, mflux direct, not through the Hub), for the summary.
 OLD_STANDALONE = {"zimage": "the earlier standalone run (mflux direct, M1 8 GB, low-RAM, 1280x720): 336 s, 5.70 GB peak MLX, swap 1.3-1.9 GB"}
@@ -704,7 +707,7 @@ def main():
     signal.signal(signal.SIGHUP, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))    # run the clean-up below, not die in the middle
     guard.restore_stale()
     atexit.register(guard.restore_all)
-    size, jobs_n = (QUICK_SIZE if QUICK else PROD_SIZE), len(models) * IMAGES
+    jobs_n = len(models) * IMAGES
     stamp = time.strftime("%Y%m%d-%H%M%S")
     name = ("Image 8GB Quick Check " if QUICK else "Image 8GB Run ") + stamp
     for base in [Path(os.environ["IMG8_OUT"])] if os.environ.get("IMG8_OUT") else [HERE, Path.home() / "Desktop"]:
@@ -722,7 +725,9 @@ def main():
     say(f"This Mac:       {CHIP}, {RAM_GB} GB memory, macOS {OSV}")
     say(f"Studio Hub:     version {hub_ver} (app on disk: {app_version()})")
     say("Models:         " + ", ".join(f"{m['name']} ({m['role']}s)" for m in models) + "  (all present and verified)")
-    say(f"Each image:     {size[0]}x{size[1]}, " + ("2 steps (quick check)" if QUICK else ", ".join(f"{m['name'].split(' 4')[0]} {m['steps']} steps" for m in models))
+    say("Each image:     " + (f"{QUICK_SIZE[0]}x{QUICK_SIZE[1]}, 2 steps (quick check)" if QUICK else
+                              ", ".join(f"{m['name'].split(' 4')[0]} {m['size'][0]}x{m['size'][1]}, {m['steps']} steps"
+                                        for m in models))
         + f", seeds {SEED0}-{SEED0 + IMAGES - 1}, {IMAGES} image(s) per model, one at a time")
     pr = pressure_level()
     say(f"Memory now:     pressure {PRESSURE_NAME.get(pr, pr)}, {free_pct()}% free (macOS's own figure), "
@@ -760,6 +765,7 @@ def main():
         try:
             for m in models:
                 steps = QUICK_STEPS if QUICK else m["steps"]
+                size = QUICK_SIZE if QUICK else m["size"]
                 mine = []
                 if relaxed:   # next model: the previous one's guard goes back first
                     guard.restore(relaxed["repo"]); relaxed = None

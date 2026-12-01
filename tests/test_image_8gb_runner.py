@@ -109,12 +109,16 @@ class WhatItRunsTests(unittest.TestCase):
         self.assertEqual((self.models["zimage"]["role"], self.models["klein"]["role"]), ("thumbnail", "scene"))
 
     def test_the_steps_and_size_are_what_the_image_lane_defaults_to(self):
-        """Story Studio sends no size or steps of its own: the model's published defaults apply (16:9 = 1280x720)."""
+        """Story Studio sends no size or steps of its own: each model's published defaults apply
+        (Z-Image-Turbo 16:9 = 1280x720; FLUX.2 Klein's 16:9 was retired in 0.6.253 and its
+        default moved to 16:9 small = 1024x576)."""
         manifests = {m["package_id"]: m for m in (json.loads(p.read_text()) for p in (ROOT / "model-manifests").glob("*.json"))}
         self.assertEqual(self.models["zimage"]["steps"], manifests["z-image-turbo-mflux-4bit"]["defaults"]["steps"])
         self.assertEqual(self.models["klein"]["steps"], manifests["flux2-klein-4b-mlx-4bit"]["defaults"]["steps"])
-        self.assertEqual(self.ns["PROD_SIZE"], (manifests["z-image-turbo-mflux-4bit"]["defaults"]["width"],
-                                                manifests["z-image-turbo-mflux-4bit"]["defaults"]["height"]))
+        self.assertEqual(self.models["zimage"]["size"], (manifests["z-image-turbo-mflux-4bit"]["defaults"]["width"],
+                                                         manifests["z-image-turbo-mflux-4bit"]["defaults"]["height"]))
+        # The Klein manifest carries no width/height, so its canvas is checked against the
+        # worker's published default in the validator test below.
 
     def test_every_request_it_sends_passes_the_image_workers_own_validator(self):
         try:
@@ -123,7 +127,10 @@ class WhatItRunsTests(unittest.TestCase):
         except Exception as exc:   # the worker's imports are the app's; a bare checkout may not have them
             self.skipTest(f"the Image worker module cannot be imported here: {exc}")
         for m in self.ns["MODELS"]:
-            for size, steps in ((self.ns["PROD_SIZE"], m["steps"]), (self.ns["QUICK_SIZE"], self.ns["QUICK_STEPS"])):
+            model = generation.MODELS[m["repo"]]
+            # The runner measures the model's own published default — what Story Studio sends.
+            self.assertEqual(m["size"], generation.size_presets(model)[model.defaults["aspect_ratio"]], m["repo"])
+            for size, steps in ((m["size"], m["steps"]), (self.ns["QUICK_SIZE"], self.ns["QUICK_STEPS"])):
                 params = generation.validate_request({"repo": m["repo"], "prompt": m["prompt"], "seed": self.ns["SEED0"], "width": size[0],
                                                       "height": size[1], "steps": steps, "guidance": self.ns["GUIDANCE"]})
                 self.assertEqual((params["width"], params["height"], params["steps"]), (size[0], size[1], steps))
@@ -225,7 +232,8 @@ class MeasuringLoopTests(unittest.TestCase):
                          [(m, str(i), "completed") for m in ("Z-Image-Turbo", "FLUX.2 Klein 4B") for i in (1, 2, 3)])
         z = rows[:3]
         self.assertEqual([r["seed"] for r in z], ["42", "43", "44"])
-        self.assertEqual({r["resolution"] for r in rows}, {"1280x720"})
+        # Each model runs at its own published default: Z-Image 16:9 = 1280x720, Klein 16:9 small = 1024x576.
+        self.assertEqual([r["resolution"] for r in rows], ["1280x720"] * 3 + ["1024x576"] * 3)
         self.assertEqual([r["steps"] for r in rows], ["9"] * 3 + ["4"] * 3)
         self.assertEqual([(r["low_ram"], r["memory_mode"], r["peak_memory_gb"], r["mlx_peak_active_gb"]) for r in (rows[0], rows[3])],
                          [("yes", "low_ram", "6.5", "5.7"), ("no", "default", "6.5", "9.1")])
@@ -253,7 +261,7 @@ class MeasuringLoopTests(unittest.TestCase):
         self.fake_hub(ns)
         _, folder, _ = self.run_it(ns)
         text = (folder / "summary.txt").read_text()
-        for expected in ("Z-Image-Turbo 4-bit (thumbnails, 1280x720, 9 steps; memory mode: low_ram)", "FLUX.2 Klein 4B 4-bit (scenes, 1280x720, 4 steps; memory mode: default)",
+        for expected in ("Z-Image-Turbo 4-bit (thumbnails, 1280x720, 9 steps; memory mode: low_ram)", "FLUX.2 Klein 4B 4-bit (scenes, 1024x576, 4 steps; memory mode: default)",
                          "completed 3/3 images", "s per image", "peak memory 6.5 GB by the worker's footprint, 5.7 GB by MLX", "swap grew by",
                          "≈ 2.40 GB written to this Mac's SSD per image", "At 200 images a day that is ≈ 175.2 TB a year",
                          "an assumption", "Over consecutive images - image 1:", "Running total 3.0 GB swapped out", "Verdict:",
