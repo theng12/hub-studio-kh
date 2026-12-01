@@ -30,7 +30,9 @@ from components.hub.backend import release_delta as rd
 
 FIXTURE_PATH = PROJECT_ROOT / "tests" / "fixtures" / "sealed_manifest" / "sealed_manifest_fixture.json"
 IDENTITY = "Contents/Resources/release-manifest.json"
-NATIVE = "Contents/MacOS/Hub Studio KH"
+# The fixture's native name: the sealed-manifest fixture is a hash-pinned cross-app
+# contract (contract.txt), so this addresses the fixture, not the shipped executable.
+NATIVE = "Contents/MacOS/StudioHub"
 SIGNATURE = "Contents/_CodeSignature/CodeResources"
 
 
