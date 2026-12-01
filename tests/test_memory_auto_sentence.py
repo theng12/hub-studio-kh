@@ -57,8 +57,11 @@ class MemoryAutoSentenceSourceTests(unittest.TestCase):
         self.assertIn("items: options.map", row,
                       "the picker must iterate the published options, not a local list")
         self.assertIn("option.mode", row, "each mode is chosen by the id the worker published")
-        self.assertIn("options.first { $0.mode == policy.mode }?.summary", row,
+        self.assertIn("options.first { $0.mode == shownMode }?.summary", row,
                       "the sentence must be the selected mode's published one")
+        self.assertIn("workspace.shownMemoryMode(row.id, saved: policy.mode)", row,
+                      "the shown mode must fall back to the published policy mode "
+                      "once the save lands")
         # No hand-written list of modes anywhere in the memory section.
         section = VIEWS[VIEWS.index("private var memoryControls: some View"):]
         section = section[:section.index("private func memoryStateLabel")]

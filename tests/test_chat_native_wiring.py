@@ -97,11 +97,22 @@ class NativeChatWiringTests(unittest.TestCase):
     def test_send_is_gated_on_a_ready_chat_model(self) -> None:
         self.assertIn("var chatModel", API)
         self.assertIn("selectedChatModel", VIEWS)
-        start = VIEWS.index('Button("Send")')
-        send = VIEWS[start:start + 700]
-        for condition in ("supported != true", "cached != true", "runtimeReady != true"):
-            self.assertIn(condition, send,
-                          f"the Send button is not gated on {condition}")
+        # The gate is the page's own `canSendChat`: the enabled Send is drawn only
+        # inside it, and the unsendable branch draws a plain disabled button rather
+        # than a prominent one that looks sendable. All three readiness facts must
+        # be required by the gate itself.
+        gate = VIEWS[VIEWS.index("private var canSendChat: Bool"):][:500]
+        for condition in ("selectedChatModel?.supported == true",
+                          "selectedChatModel?.cached == true",
+                          "selectedChatModel?.runtimeReady == true"):
+            self.assertIn(condition, gate,
+                          f"the Send gate does not require {condition}")
+        start = VIEWS.index("if canSendChat {")
+        send = VIEWS[start:start + 400]
+        self.assertIn('Button("Send") { Task { await workspace.sendChat() } }', send,
+                      "the enabled Send must sit inside the gate")
+        self.assertIn('Button("Send") {}.buttonStyle(.bordered).disabled(true)', send,
+                      "the unready branch must still draw a Send button, disabled")
 
     def test_a_retired_chat_model_is_not_kept_selected(self) -> None:
         reconcile = re.search(r"private func reconcileSelections.*?\n    \}", API, re.S)

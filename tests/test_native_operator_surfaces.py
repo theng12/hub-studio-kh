@@ -44,15 +44,36 @@ class FleetTests(unittest.TestCase):
         self.assertIn("workspace.fleetReadiness[row.id]", VIEWS)
         self.assertIn("cannotRunAnything", API)
 
-    def test_the_sidebar_counts_models_that_can_run(self):
-        summary = body(VIEWS, "private var generatorSummary", 500)
-        self.assertIn("NativeWorkspaceStore.runsHere", summary)
+    def test_model_counts_read_whether_they_can_run(self):
+        """A model counts only when it can run here, not when it is merely installed.
+
+        The sidebar's per-Studio generator line was retired with the owner's footer
+        standard (0.6.234): the footer counts this Mac now. The runnability count it
+        carried lives on in the Models page's status line and in every workspace's
+        "Ready to create" badge, and both still gate on `runtimeReady` — the fact
+        `NativeWorkspaceStore.runsHere` reads — so an installed-but-unrunnable model
+        is never counted as available.
+        """
+        status = body(VIEWS, "private var modelsStatus", 700)
+        self.assertIn("$0.cached && $0.supported && $0.runtimeReady", status,
+                      "the library's ready count must count models that can run")
+        badge = body(VIEWS, "private func workspaceStatus", 700)
+        self.assertIn("$0.supported && $0.cached && $0.runtimeReady", badge,
+                      "a workspace reads Ready only when a runnable model exists")
 
     def test_voice_is_listed_once(self):
         self.assertIn("seen.insert($0).inserted", body(VIEWS, "private func doneModalities", 400))
 
     def test_send_here_is_disabled_for_an_offline_mac_but_can_always_be_cleared(self):
-        self.assertIn(".disabled(!connected || (!machine.reachable && !pinned))", VIEWS)
+        # No dead button: an offline Mac draws no Send Here at all (the column keeps
+        # its width with a placeholder), and an existing pin always offers Automatic,
+        # which clears it — enabled whenever there is a connection to clear it over.
+        row = body(VIEWS, "@ViewBuilder private func nodeActions", 1800)
+        self.assertIn("if machine.reachable || pinned {", row)
+        self.assertIn('Button(pinned ? "Automatic" : "Send Here")', row)
+        self.assertIn("workspace.routingPin = pinned ? nil :", row)
+        self.assertIn(".disabled(!connected)", row)
+        self.assertIn("Color.clear.frame(width: 78", row)
 
     def test_the_pin_is_visible_on_every_page_that_sends_it(self):
         self.assertEqual(VIEWS.count("pinChip\n"), 5, "image, music, video, audio and subtitle pages")
@@ -62,7 +83,9 @@ class FleetTests(unittest.TestCase):
 
     def test_the_fleet_page_reads_as_a_dated_report_that_says_what_failed(self):
         # One table of Macs (0.6.127 design pass): the overview and the roster are one list now.
-        nodes = body(VIEWS, "@ViewBuilder private var nodesSection", 3000)
+        # The window covers the whole section — it grew past 3000 chars with the grouped
+        # warning banner, and the refreshing sentence lives at its foot.
+        nodes = body(VIEWS, "@ViewBuilder private var nodesSection", 4000)
         self.assertNotIn("unavailable in this build", nodes)
         self.assertNotIn("fleetOverview: some View", VIEWS, "the second list of the same Macs is back")
         self.assertNotIn("private var joinedNodes", VIEWS, "the second list of the same Macs is back")
@@ -78,8 +101,14 @@ class FleetTests(unittest.TestCase):
         )
         self.assertIn('.task(id: "\\(localServicesReady)/\\(workspace.connectionGeneration)")', VIEWS)
         self.assertIn("if localServicesReady {\n                await workspace.refreshFleetNodes()", VIEWS)
-        nodes = body(VIEWS, "@ViewBuilder private var nodesSection", 3400)
-        self.assertIn(".disabled(!localServicesReady || workspace.fleetRefreshing)", nodes)
+        nodes = body(VIEWS, "@ViewBuilder private var nodesSection", 4000)
+        # The refresh control's gate moved to the page's primary action when the section
+        # grew its own Retry/Start Services button; both still follow local services and
+        # refuse to re-enter while a read is in flight.
+        self.assertIn("isEnabled: localServicesReady && !workspace.fleetRefreshing", VIEWS,
+                      "Refresh Fleet must not run while services are down or a read is in flight")
+        self.assertIn('Button(localServicesReady ? "Retry" : "Start Services")', nodes,
+                      "the section's own retry must follow local services")
         self.assertIn('!localServicesReady ? "Start local services to see the fleet."', nodes)
         self.assertIn("workspace.catalogReadError", nodes)
 
@@ -101,7 +130,9 @@ class FleetTests(unittest.TestCase):
         self.assertIn("expectedConnectionGeneration: intent.connectionGeneration", dialog)
 
     def test_unread_controller_roster_is_not_presented_as_zero_nodes(self):
-        group = body(VIEWS, "private var groupLine", 800)
+        # The window covers the whole line — comments grew it past 800 chars when the
+        # reading/failure branches were added above the count.
+        group = body(VIEWS, "private var groupLine", 1200)
         self.assertIn("guard let nodes = workspace.fleetNodes?.nodes else {", group)
         self.assertIn('if workspace.fleetReadError != nil { return "Controller · nodes not read" }', group)
         self.assertIn("let count = nodes.count", group)

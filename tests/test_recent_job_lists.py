@@ -141,12 +141,13 @@ class TheTransportIsAlwaysOnScreenTest(unittest.TestCase):
                       "it must be drawn whether or not a clip is loaded")
 
     def test_the_transport_is_drawn_from_the_panel(self) -> None:
-        self.assertIn("audioTransport(loadedAudioJob)", self.source,
+        self.assertIn("audioTransport(loadedAudioJob, showHint: !workspace.audioJobs.isEmpty)",
+                      self.source,
                       "the Audio panel no longer draws the transport unconditionally")
 
     def test_the_transport_accepts_no_clip(self) -> None:
         # Drawing it unconditionally only works if it can be drawn with nothing loaded.
-        self.assertIn("audioTransport(_ job: NativeJob?)", self.source,
+        self.assertIn("audioTransport(_ job: NativeJob?, showHint: Bool = true)", self.source,
                       "audioTransport no longer takes an optional job, so it cannot be drawn "
                       "before the first clip is played")
 
