@@ -81,13 +81,21 @@ class NeutralizePrefix(unittest.TestCase):
             # The builder's own home must be gone from every file — including binaries. Other
             # `/Users/...` strings belong to third-party wheels (a CI runner, a package author)
             # and are out of scope: this release's bar is the build user, not every stranger.
-            self.assertTrue(homes, "the installed runtime should still carry the build home")
+            # Since 0.6.248 the runtime is neutralised before its digest, so an installed
+            # runtime has no build home left to strip. That is the shipped state this module's
+            # docstring asks for, not a missing copy: neutralising must then change nothing,
+            # and the strong checks below (library id, recorded prefix, sys.prefix) still hold.
             for home in set(homes):
                 found = subprocess.run(["grep", "-ral", home, str(work)],
                                        capture_output=True, text=True)
                 self.assertEqual(found.stdout.split(), [], home)
+            if not homes:
+                self.assertNotIn("/Users/", (work / GENERATED).read_text(),
+                                 "a runtime that strips nothing must already name no build home")
             # The library's own id is the one Mach-O carrier, and it must read the neutral root.
-            self.assertEqual(len(binaries), 1, binaries)
+            # A runtime shipped since 0.6.248 already has it neutral, so there may be nothing
+            # left to rewrite; the id check below proves the property either way.
+            self.assertLessEqual(len(binaries), 1, binaries)
             ident = subprocess.run(["otool", "-D", str(work / "lib/libpython3.12.dylib")],
                                    capture_output=True, text=True).stdout.splitlines()[-1]
             self.assertEqual(ident, neutralize_prefix.NEUTRAL + "/lib/libpython3.12.dylib")
