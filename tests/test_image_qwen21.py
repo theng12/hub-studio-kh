@@ -66,10 +66,12 @@ class QwenImageModelTests(unittest.TestCase):
         model = generation.QWEN_IMAGE_21
         presets = generation.size_presets(model)
 
-        self.assertEqual(set(presets), {"7:4", "16:9", "9:16", "1:1"})
+        # '16:9 small' (1024x576) is the owner's second named size on every image model
+        # (hub 0254); every offered canvas stays within one megapixel.
+        self.assertEqual(set(presets), {"7:4", "16:9", "9:16", "1:1", "16:9 small"})
         self.assertTrue(all(width * height <= 1024 * 1024
                             for width, height in presets.values()))
-        for ratio in ("7:4", "16:9", "9:16", "1:1"):
+        for ratio in ("7:4", "16:9", "9:16", "1:1", "16:9 small"):
             width, height = presets[ratio]
             accepted = generation.validate_request({
                 "repo": model.repo, "prompt": "a quiet temple at dawn",
