@@ -102,7 +102,9 @@ def test_every_rule_governs_this_macs_own_work_on_any_role(group, lite, monkeypa
     monkeypatch.setattr(workstation, "screen_locked", lambda: True)
     assert _machines() == ["local", "n1"], "a locked screen is nobody at it"
 
-    workstation.save({"idle_only": False, "quiet_hours": ["00:00-23:59"]})
+    # Quiet spans are end-exclusive, so 00:00-23:59 alone is not quiet during 23:59; the second
+    # span covers that last minute - this fixture must be quiet at every wall-clock minute.
+    workstation.save({"idle_only": False, "quiet_hours": ["00:00-23:59", "23:59-00:00"]})
     assert _machines() == ["n1"], "quiet hours"
 
 
@@ -136,7 +138,7 @@ def test_a_standalone_that_cannot_start_waits_plainly(group, lite, monkeypatch):
 
 
 def test_a_subtitle_queue_names_lite_mode_as_the_wait(fixture_monitor, lite):
-    workstation.save({"enabled": True, "quiet_hours": ["00:00-23:59"]})
+    workstation.save({"enabled": True, "quiet_hours": ["00:00-23:59", "23:59-00:00"]})
     fixture_monitor.status["subtitle"] = {"status": "up"}
     reasons: list[str] = []
     eligible = asyncio.run(transcription_jobs._eligible_studios(

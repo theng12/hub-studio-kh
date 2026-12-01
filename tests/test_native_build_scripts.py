@@ -67,6 +67,10 @@ class NativeBuildScriptTests(unittest.TestCase):
             "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
             "FAKE_XCRUN_LOG": str(self.log),
             "FAKE_RUN_LOG": str(self.runs),
+            # build.sh refuses a project without its vendored Sparkle pieces; this synthetic
+            # project has no vendor/ tree and the fake compiler never links, so point the
+            # script's own override at the repo's real checked-in pieces.
+            "KH_SPARKLE_DIR": str(ROOT / "vendor" / "khsparkle"),
         }
         if sdk is not None:
             environment["STUDIOHUB_MACOS_SDK"] = sdk

@@ -2,7 +2,7 @@
 # Image generation on an 8 GB Mac: Z-Image-Turbo 4-bit (thumbnails) and FLUX.2 Klein 4B 4-bit (scenes), through the Studio Hub
 # that is installed and running on THIS Mac - the same measurement as eight-gb-tts-run.sh, for images.
 #
-#   bash eight-gb-image-run.sh                     the test: 3 images per model at 1280x720 (Z-Image-Turbo 9 steps, FLUX.2 Klein 4 steps), guard bypassed
+#   bash eight-gb-image-run.sh                     the test: 3 images per model at its default size (Z-Image-Turbo 1280x720, 9 steps; FLUX.2 Klein 1024x576, 4 steps), guard bypassed
 #   bash eight-gb-image-run.sh --quick             a short check (1 image per model, 1024x576, 2 steps) - the script's own self-test, not 8 GB evidence
 #   bash eight-gb-image-run.sh --models zimage     only these (zimage, klein)
 #   bash eight-gb-image-run.sh --images 5          images per model (default 3)
