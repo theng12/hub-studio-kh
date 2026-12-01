@@ -41,6 +41,12 @@ FILE_NAME = "fleet_nodes.json"
 JOIN_TICKET_FILE = "fleet_join_tickets.json"
 JOIN_TICKET_LIFETIME_S = 3600
 MAX_NODES = 64
+#: How many evicted machines Connections -> "Removed from this group" lists, newest first.
+#: The tombstones themselves are never pruned — a removed Mac must stay removed until it is
+#: re-admitted (see `join`), so the record has to outlive what is on screen. This caps only the
+#: published list, which otherwise grew with every Mac ever removed while the live roster is
+#: bounded by MAX_NODES.
+MAX_REMOVED_SHOWN = 50
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # A join request is authenticated with the controller's own credential, so it is not a public
 # endpoint. The address is still validated: a controller must never be told to fetch an
@@ -160,13 +166,19 @@ def _removed() -> dict[str, dict[str, Any]]:
 
 
 def removed() -> dict[str, dict[str, Any]]:
-    """The machines this controller has evicted, newest first."""
+    """The machines this controller has evicted, newest first, at most MAX_REMOVED_SHOWN.
+
+    Only the published list is capped. Every tombstone stays in the file, because it is what
+    stops its Mac re-joining until an operator re-admits it; capping the display must not
+    weaken that rule.
+    """
     # The hardware identity stays in the file: it is what tells the same Mac returning from a
     # different one taking over the name, and a sold Mac's identity is nobody else's to read.
     rows = {key: {k: v for k, v in row.items() if k not in {"revoked_hash", "hardware_id"}}
             for key, row in _removed().items()}
-    return dict(sorted(rows.items(), key=lambda item: item[1].get("removed_at") or 0,
-                       reverse=True))
+    newest = sorted(rows.items(), key=lambda item: item[1].get("removed_at") or 0,
+                    reverse=True)[:MAX_REMOVED_SHOWN]
+    return dict(newest)
 
 
 def _write(nodes: dict[str, dict[str, Any]],

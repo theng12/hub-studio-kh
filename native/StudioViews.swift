@@ -1359,9 +1359,12 @@ struct StudioContent: View {
     /// a confirmation they will not see.
     @State private var identityCopyNote: String?
     @State private var controllerToken = ""
-    /// The role the operator picked in the picker but has not confirmed. The picker itself shows
-    /// the Hub's own answer, so a cancelled confirmation leaves the control where it was.
+    /// The role the operator picked in the picker but has not confirmed. The picker shows it while
+    /// the confirmation is up, and falls back to the Hub's own answer when it is cancelled.
     @State private var pendingRoleChange: String?
+    /// The role the operator confirmed, shown by the picker while the change saves, so it does
+    /// not snap back to the old role until the Hub's answer lands.
+    @State private var savingRole: String?
     /// Leaving, removing a node and rotating the Fleet token are each one press away from something
     /// that cannot be undone by pressing the same button again, so each is confirmed first.
     @State private var confirmingLeave = false
@@ -7972,7 +7975,12 @@ struct StudioContent: View {
                 .font(HubType.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HubSegmentedControl(
                 selection: Binding(
-                    get: { workspace.controllerIdentity?.settings.role ?? "standalone" },
+                    // While a change is being confirmed or saved the picker shows the chosen
+                    // role, not the Hub's older answer, so the segment does not spring back.
+                    get: {
+                        savingRole ?? pendingRoleChange
+                            ?? (workspace.controllerIdentity?.settings.role ?? "standalone")
+                    },
                     set: { value in
                         // A role change is an identity change, not a preference: becoming a controller
                         // mints this Mac's own group credential and stops it being anybody's node, and
@@ -8133,7 +8141,13 @@ struct StudioContent: View {
                 Button(roleConfirmation(role).action) {
                     let chosen = role
                     pendingRoleChange = nil
-                    Task { await workspace.setRole(chosen) }
+                    // Hold the chosen role on the picker until its save lands, so it does not
+                    // snap back to the old one in between.
+                    savingRole = chosen
+                    Task {
+                        await workspace.setRole(chosen)
+                        savingRole = nil
+                    }
                 }
                 Button("Cancel", role: .cancel) { pendingRoleChange = nil }
             } message: { role in
@@ -9286,10 +9300,17 @@ struct StudioContent: View {
                     Text(policy.releasePolicy ?? "The model is released when each job finishes.")
                         .font(HubType.secondary).foregroundStyle(.secondary)
                 } else {
+                    // The operator's choice while its save is in flight, the Hub's answer otherwise:
+                    // binding straight to `policy.mode` snapped the segment back until the PUT and
+                    // the re-read landed, and left it wrong on a refused or offline save.
+                    let shownMode = workspace.shownMemoryMode(row.id, saved: policy.mode)
                     HubSegmentedControl(
                         selection: Binding(
-                            get: { policy.mode },
-                            set: { value in Task { await workspace.setMemoryMode(value, studioIDs: [row.id]) } }
+                            get: { shownMode },
+                            set: { value in
+                                guard value != shownMode else { return }
+                                Task { await workspace.setMemoryMode(value, studioIDs: [row.id]) }
+                            }
                         ),
                         items: options.map { option in
                             HubSegmentItem(
@@ -9303,13 +9324,20 @@ struct StudioContent: View {
                     // The Studio's own sentence for the selected mode, which is the only one that
                     // knows what `auto` resolved to on this Mac. The list above is the Studio's
                     // published options too, so a fifth mode appears here without an edit.
-                    Text(options.first { $0.mode == policy.mode }?.summary ?? "")
+                    Text(options.first { $0.mode == shownMode }?.summary ?? "")
                         .font(HubType.secondary).foregroundStyle(.secondary)
                     // ...and when the selection resolved to a different mode than its own name,
                     // both are named: "Auto resolves to Balanced on this Mac". Both labels come
                     // from the Studio's payload, so the machine rule is never re-derived here.
                     if let resolution = policy.resolution {
                         Text(resolution).font(HubType.caption).foregroundStyle(.secondary)
+                    }
+                    // A refused save puts the control back on the Hub's value; this says why on
+                    // the row that was refused rather than only in the page's error banner.
+                    if let failure = workspace.memoryModeErrors[row.id] {
+                        Text(failure).font(HubType.secondary)
+                            .foregroundStyle(HubStatus.warn.textColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else if let detail = row.detail, !detail.isEmpty {

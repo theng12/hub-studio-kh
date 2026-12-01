@@ -524,6 +524,37 @@ class RemovalIsAnEvictionTest(unittest.TestCase):
         self.assertNotIn(joined["credential"], blob)
         self.assertNotIn("credential_hash", blob)
 
+    def test_the_removed_list_is_capped_but_every_tombstone_still_refuses_a_rejoin(self) -> None:
+        # Connections -> "Removed from this group" listed every Mac ever evicted, while the live
+        # roster is capped by MAX_NODES. Only the published list is now bounded; the tombstones
+        # must all survive, because one is what stops its Mac coming back on its own.
+        total = fleet_nodes.MAX_REMOVED_SHOWN + 5
+        for index in range(total):
+            node_id = f"gone-{index:03d}"
+            self._join(node_id)
+            fleet_nodes.remove(node_id)
+            # Distinct, ordered removal times so "newest" is unambiguous despite a fast loop.
+            document = fleet_nodes._document()
+            document["removed"][node_id]["removed_at"] = 1000.0 + index
+            fleet_nodes._write(document["nodes"], document["removed"])
+
+        listed = fleet_nodes.removed()
+        self.assertEqual(len(listed), fleet_nodes.MAX_REMOVED_SHOWN,
+                         "the published list must stop at the cap")
+        self.assertEqual(list(listed), [f"gone-{index:03d}" for index in range(total - 1, total - 1 - fleet_nodes.MAX_REMOVED_SHOWN, -1)],
+                         "the newest removals are the ones kept, newest first")
+        self.assertNotIn("gone-000", listed, "the oldest removal is the one dropped from the list")
+
+        # The Mac whose row was dropped from the list is still a tombstone: it may not re-join.
+        with self.assertRaises(fleet_nodes.NodeRemovedError):
+            self._join("gone-000")
+        # ... and every tombstone is still in the file, not only the ones shown.
+        self.assertEqual(len(fleet_nodes._removed()), total)
+
+        inventory = asyncio.run(fleet_nodes.inventory(FakeClient({})))
+        self.assertEqual(len(inventory["removed"]), fleet_nodes.MAX_REMOVED_SHOWN,
+                         "the roster read must publish the capped list too")
+
 
 class TheRegistryMigratesFromItsOldShapeTest(unittest.TestCase):
     """A controller's existing roster must survive the update that adds credentials."""

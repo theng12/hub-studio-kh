@@ -3945,6 +3945,15 @@ final class NativeWorkspaceStore: ObservableObject {
     @Published private(set) var modelDefaultsRevision = 0
     @Published private(set) var memoryNote: String?
     @Published private(set) var updatingMemory = false
+    /// The release mode the operator picked while its save is in flight, by Studio id.
+    ///
+    /// The release-policy control is bound to the Hub's published mode, and its `updateNSView`
+    /// re-selects from that binding on every SwiftUI update — so without this the segment snaps
+    /// back to the Hub's older answer until the PUT and the re-read land, and stays there on a
+    /// refused or offline save. Held only while the save runs.
+    @Published private(set) var pendingMemoryModes: [String: String] = [:]
+    /// Why the last release-mode change on a Studio could not be saved, said on that Studio's row.
+    @Published private(set) var memoryModeErrors: [String: String] = [:]
     /// This Mac's Lite Mode, read when Settings shows and every few seconds while it does.
     @Published private(set) var workstation: NativeWorkstation?
     @Published private(set) var workstationNote: String?
@@ -4336,6 +4345,10 @@ final class NativeWorkspaceStore: ObservableObject {
         submittingChat = false
         memoryInventory = nil
         memoryNote = nil
+        // A save that belonged to the connection that just ended must not keep showing its
+        // pending value on the next one.
+        pendingMemoryModes = [:]
+        memoryModeErrors = [:]
         renderAuthority = nil
         renderAuthorityError = nil
         updatingMemory = false
@@ -7129,10 +7142,14 @@ final class NativeWorkspaceStore: ObservableObject {
         }
     }
 
+    /// Said when a second work choice arrives while the first is still saving. A control that
+    /// springs back with no words reads as a broken Mac; this names the reason instead.
+    static let saveInFlightNote = "Still saving your last change — try again in a moment."
+
     func saveWorkPriority(_ priority: [String]) async -> Bool {
         guard let requestConnection = connectionID, isReachable, workPolicy != nil,
-              workPolicy?.supportsFunctionPriority == true,
-              !savingWorkPolicy else { return false }
+              workPolicy?.supportsFunctionPriority == true else { return false }
+        guard !savingWorkPolicy else { workPolicyNote = Self.saveInFlightNote; return false }
         savingWorkPolicy = true
         workPolicyRevision += 1
         workPolicyNote = nil
@@ -7154,8 +7171,9 @@ final class NativeWorkspaceStore: ObservableObject {
 
     func saveWorkFunction(_ functionID: String, enabled: Bool) async -> Bool {
         guard let requestConnection = connectionID, isReachable,
-              workPolicy?.priorityFunctions.contains(where: { $0.id == functionID }) == true,
-              !savingWorkPolicy else { return false }
+              workPolicy?.priorityFunctions.contains(where: { $0.id == functionID }) == true
+        else { return false }
+        guard !savingWorkPolicy else { workPolicyNote = Self.saveInFlightNote; return false }
         savingWorkPolicy = true
         workPolicyRevision += 1
         workPolicyNote = nil
@@ -7178,8 +7196,9 @@ final class NativeWorkspaceStore: ObservableObject {
 
     func saveWorkStudio(_ studioID: String, enabled: Bool) async -> Bool {
         guard let requestConnection = connectionID, isReachable,
-              workPolicy?.studios.contains(where: { $0.id == studioID }) == true,
-              !savingWorkPolicy else { return false }
+              workPolicy?.studios.contains(where: { $0.id == studioID }) == true
+        else { return false }
+        guard !savingWorkPolicy else { workPolicyNote = Self.saveInFlightNote; return false }
         savingWorkPolicy = true
         workPolicyRevision += 1
         workPolicyNote = nil
@@ -7211,8 +7230,9 @@ final class NativeWorkspaceStore: ObservableObject {
     /// the hold off; the save response is authoritative, exactly like the priority save.
     func savePreferredWork(enabled: Bool, modality: String?, idleSeconds: Int) async -> Bool {
         guard let requestConnection = connectionID, isReachable,
-              workPolicy?.supportsPreferredWork == true,
-              !savingWorkPolicy else { return false }
+              workPolicy?.supportsPreferredWork == true
+        else { return false }
+        guard !savingWorkPolicy else { workPolicyNote = Self.saveInFlightNote; return false }
         savingWorkPolicy = true
         workPolicyRevision += 1
         workPolicyNote = nil
@@ -7580,11 +7600,29 @@ final class NativeWorkspaceStore: ObservableObject {
         } catch { if connectionID == requestConnection { self.error = Self.actionable(error, action: "Release model memory") } }
     }
 
+    /// What the release-policy control shows: the operator's choice while its save is in flight,
+    /// otherwise the Hub's answer for that Studio.
+    func shownMemoryMode(_ studioID: String, saved: String) -> String {
+        pendingMemoryModes[studioID] ?? saved
+    }
+
     /// Apply one idle-release choice to the Studios that support one.
     func setMemoryMode(_ mode: String, studioIDs: [String]? = nil) async {
         guard let requestConnection = connectionID else { return }
+        let studios = studioIDs ?? []
         updatingMemory = true
-        defer { if connectionID == requestConnection { updatingMemory = false } }
+        for id in studios {
+            pendingMemoryModes[id] = mode
+            memoryModeErrors[id] = nil
+        }
+        defer {
+            if connectionID == requestConnection {
+                updatingMemory = false
+                // Cleared once the re-read has landed, or on a refusal: either way the control
+                // falls back to the Hub's own answer and never keeps a value that was not saved.
+                for id in studios { pendingMemoryModes[id] = nil }
+            }
+        }
         do {
             let result: NativeMemoryChange = try await sendJSON(
                 ["api", "hub", "memory", "policy"], method: "PUT",
@@ -7593,7 +7631,14 @@ final class NativeWorkspaceStore: ObservableObject {
             memoryNote = Self.modeSummary(result)
             error = nil
             await refreshMemoryPolicy()
-        } catch { if connectionID == requestConnection { self.error = Self.actionable(error, action: "Change model memory settings") } }
+        } catch {
+            guard connectionID == requestConnection else { return }
+            let message = Self.actionable(error, action: "Change model memory settings")
+            self.error = message
+            // The control is about to snap back to the Hub's answer; this is the sentence that
+            // says why, on the row whose save was refused.
+            for id in studios { memoryModeErrors[id] = message }
+        }
     }
 
     /// Change this Hub's role. Standalone creates locally; Controller serves other Macs and
