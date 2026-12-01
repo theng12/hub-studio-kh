@@ -275,6 +275,11 @@ final class FixtureProtocol: URLProtocol {
     static var workPolicyHeldRead: (() -> Void)?
     static var holdNextWorkPolicyRead = false
     static func heldWorkPolicyRead() -> (() -> Void)? { lock.lock(); defer { lock.unlock() }; return workPolicyHeldRead }
+    /// Hold the next work-policy POST unanswered, so a second change can be submitted while the
+    /// first is genuinely in flight.
+    static var workPolicyHeldPost: (() -> Void)?
+    static var holdNextWorkPolicyPost = false
+    static func heldWorkPolicyPost() -> (() -> Void)? { lock.lock(); defer { lock.unlock() }; return workPolicyHeldPost }
     static var workstationSettings: [String: Any] = [
         "enabled": false, "idle_only": false, "idle_minutes": 3, "step_aside": false, "resume_after_minutes": 2,
         "start_free_gb": NSNull(), "quiet_hours": [String](), "hide_menu_bar_icon": false]
@@ -501,6 +506,12 @@ final class FixtureProtocol: URLProtocol {
     static func memoryRequest() -> (String, String) { lock.lock(); defer { lock.unlock() }; return (lastMemoryMethod, lastMemoryToken) }
     static func releases() -> Int { lock.lock(); defer { lock.unlock() }; return memoryReleaseCount }
     static func setMemoryUnavailable(_ value: Bool) { lock.lock(); defer { lock.unlock() }; memoryUnavailable = value }
+    /// Hold the next memory-policy PUT unanswered, and whether it is refused, so the control's
+    /// state while a save is in flight and after a refusal can both be driven.
+    static var memoryHeldPut: (() -> Void)?
+    static var holdNextMemoryPut = false
+    static var memoryPutRejects = false
+    static func heldMemoryPut() -> (() -> Void)? { lock.lock(); defer { lock.unlock() }; return memoryHeldPut }
     static var memoryPolicyOverride: Data?
     static var chatJobGenerationSeconds: Double? = 7.2
     static var chatReplyCompletionTokens: Int? = 10
@@ -970,10 +981,26 @@ final class FixtureProtocol: URLProtocol {
                 }
             }
             let answer = try! JSONSerialization.data(withJSONObject: Self.workPolicy)
+            let hold = Self.holdNextWorkPolicyPost
+            Self.holdNextWorkPolicyPost = false
             Self.lock.unlock()
-            result = rejects
+            let postAnswer: (Int, String, Data) = rejects
                 ? (400, "application/json", Data(#"{"detail":"fixture refused work policy"}"#.utf8))
                 : (200, "application/json", answer)
+            if hold {
+                Self.mutate {
+                    Self.workPolicyHeldPost = { [self] in
+                        let response = HTTPURLResponse(url: request.url!, statusCode: postAnswer.0,
+                                                       httpVersion: "HTTP/1.1",
+                                                       headerFields: ["Content-Type": postAnswer.1])!
+                        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                        client?.urlProtocol(self, didLoad: postAnswer.2)
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
+                }
+                return
+            }
+            result = postAnswer
         case ("GET", "/api/hub/workstation"):
             result = (200, "application/json", Self.workstationAnswer())
         case ("POST", "/api/hub/workstation"):
@@ -1290,12 +1317,33 @@ final class FixtureProtocol: URLProtocol {
                 : (200, "application/json", memoryOverride ?? Self.memoryFixture)
         case ("PUT", "/api/hub/memory/policy"):
             let body = requestBody()
+            let rejectsMemory: Bool
+            let holdMemory: Bool
             Self.lock.lock()
             Self.lastMemoryBody = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
             Self.lastMemoryMethod = method
             Self.lastMemoryToken = request.value(forHTTPHeaderField: "X-Hub-Token") ?? ""
+            rejectsMemory = Self.memoryPutRejects
+            holdMemory = Self.holdNextMemoryPut
+            Self.holdNextMemoryPut = false
             Self.lock.unlock()
-            result = (200, "application/json", Data(#"{"ok":true,"action":"set_mode","selected":2,"succeeded":2,"failed":0,"mode":"memory_saver","results":[{"id":"subtitle","ok":true,"result":"updated","detail":null},{"id":"voice","ok":true,"result":"updated","detail":null}]}"#.utf8))
+            let memoryAnswer: (Int, String, Data) = rejectsMemory
+                ? (503, "application/json", Data(#"{"detail":"fixture could not change the release policy"}"#.utf8))
+                : (200, "application/json", Data(#"{"ok":true,"action":"set_mode","selected":2,"succeeded":2,"failed":0,"mode":"memory_saver","results":[{"id":"subtitle","ok":true,"result":"updated","detail":null},{"id":"voice","ok":true,"result":"updated","detail":null}]}"#.utf8))
+            if holdMemory {
+                Self.mutate {
+                    Self.memoryHeldPut = { [self] in
+                        let response = HTTPURLResponse(url: request.url!, statusCode: memoryAnswer.0,
+                                                       httpVersion: "HTTP/1.1",
+                                                       headerFields: ["Content-Type": memoryAnswer.1])!
+                        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                        client?.urlProtocol(self, didLoad: memoryAnswer.2)
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
+                }
+                return
+            }
+            result = memoryAnswer
         case ("POST", "/api/hub/memory/release"):
             Self.lock.lock()
             Self.memoryReleaseCount += 1
@@ -4099,6 +4147,27 @@ struct NativeAPITests {
         require(Set(FixtureProtocol.workPolicyPosts.last?.keys.map { $0 } ?? []) == ["function_enabled"]
                 && (FixtureProtocol.workPolicyPosts.last?["function_enabled"] as? [String: Bool]) == ["image": false],
                 "a work-order switch POST must send only function_enabled for that function")
+        // A second change while the first is still saving used to be refused silently: the toggle
+        // sprang back to its old value with no word. It must still be refused (one save at a time),
+        // but it must say so, or an operator reads the spring-back as a broken Mac.
+        FixtureProtocol.mutate {
+            FixtureProtocol.workPolicyHeldPost = nil
+            FixtureProtocol.holdNextWorkPolicyPost = true
+        }
+        let firstWorkSave = Task { await store.saveWorkFunction("image", enabled: true) }
+        for _ in 0..<100 {
+            if FixtureProtocol.heldWorkPolicyPost() != nil { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        require(FixtureProtocol.heldWorkPolicyPost() != nil, "the first work save must be held before the second")
+        let refusedWhileSaving = await store.saveWorkStudio("voice@local", enabled: true)
+        require(!refusedWhileSaving,
+                "a change submitted while a save is in flight must not be reported as saved")
+        require(store.workPolicyNote?.contains("Still saving") == true,
+                "a change refused because a save is in flight must say why, got: \(store.workPolicyNote ?? "nil")")
+        FixtureProtocol.heldWorkPolicyPost()?()
+        _ = await firstWorkSave.value
+        FixtureProtocol.mutate { FixtureProtocol.workPolicyHeldPost = nil }
         FixtureProtocol.mutate { FixtureProtocol.workPolicyRejects = true }
         let priorityRefused = await store.saveWorkPriority([])
         require(!priorityRefused && store.workPolicy?.priorityOrder == ["chat", "image", "voice"] && store.workPolicyNote?.contains("fixture refused") == true,
@@ -4335,6 +4404,37 @@ struct NativeAPITests {
         require(FixtureProtocol.memoryBody()?["mode"] as? String == "memory_saver", "the selected mode must reach the Hub")
         require(FixtureProtocol.memoryBody()?["studio_ids"] as? [String] == ["subtitle"], "a per-Studio change must not rewrite every Studio")
         require(store.memoryNote?.contains("Updated") == true, "a change needs a result the operator can read")
+
+        // The release-policy control must show the operator's choice the moment it is made, not
+        // the Hub's older answer until the PUT and the re-read land. Held mid-save, the control
+        // already reads the new mode; without this it snapped back to the old one.
+        await store.refreshMemoryPolicy()
+        let savedMode = store.memoryInventory?.studios.first { $0.id == "subtitle" }?.policy?.mode ?? ""
+        FixtureProtocol.mutate {
+            FixtureProtocol.memoryHeldPut = nil
+            FixtureProtocol.holdNextMemoryPut = true
+        }
+        let heldMemorySave = Task { await store.setMemoryMode("memory_saver", studioIDs: ["subtitle"]) }
+        for _ in 0..<100 {
+            if FixtureProtocol.heldMemoryPut() != nil { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        require(FixtureProtocol.heldMemoryPut() != nil, "the memory save must be held before it is checked")
+        require(store.shownMemoryMode("subtitle", saved: savedMode) == "memory_saver",
+                "the control must show the operator's choice while the save is in flight, not the Hub's older answer")
+        FixtureProtocol.heldMemoryPut()?()
+        await heldMemorySave.value
+        FixtureProtocol.mutate { FixtureProtocol.memoryHeldPut = nil }
+        require(store.memoryModeErrors["subtitle"] == nil, "a landed save must leave no refusal on the row")
+
+        // A refused save must put the control back on the Hub's value and say why, on the row.
+        FixtureProtocol.mutate { FixtureProtocol.memoryPutRejects = true }
+        await store.setMemoryMode("balanced", studioIDs: ["subtitle"])
+        FixtureProtocol.mutate { FixtureProtocol.memoryPutRejects = false }
+        require(store.shownMemoryMode("subtitle", saved: savedMode) == savedMode,
+                "a refused save must not leave the control on a value the Hub never accepted")
+        require(store.memoryModeErrors["subtitle"]?.isEmpty == false,
+                "a refused save must say why on that Studio's row")
 
         await store.releaseMemory()
         require(FixtureProtocol.releases() == 1, "Release Model Memory must reach the Hub")
