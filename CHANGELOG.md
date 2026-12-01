@@ -2,6 +2,21 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
+## 0.6.263 — 2026-12-01
+
+- **Reset this Mac actually starts over.** Until now a Mac you reset came back with its old name, its old labels and its old job history, because uninstalling keeps your data on purpose. Settings now has **Reset this Mac**: it refuses while work is still running, leaves the group, moves the old name, labels, identity and history into the Hub's Trash Folder where you can still read them, and starts again under the name you type. Your models, outputs, voices and this Mac's own key are kept.
+- **A Mac's address on the Fleet page stops flickering.** A Mac re-picked its address every time it checked in, and with both Wi-Fi and Tailscale up that choice could change between check-ins. It now picks the same way every time and keeps the address it already reported while that address still exists.
+- **A Fleet row shows the ID it is known by**, so two similarly named Macs can be told apart again.
+- **Settings no longer change back under your hand.** Picking a memory release mode (or a Role) shows your choice immediately and keeps it while it saves; a refused save now tells you why on that Studio's row. A second change made while a save is still running now says "Still saving your last change" instead of silently reverting.
+- **"Removed from this group" stops growing for ever.** It lists the 50 most recent; every removed Mac is still recorded, so a Mac cannot re-join until you re-admit it.
+
+### Technical notes
+- New `components/hub/backend/machine_reset.py` and `POST /api/hub/reset`: Hub-token only, refused from the pull channel (`auth.PULL_MEMBERSHIP_PATHS`), refuses with a count while `broker.listed_batches()` shows non-terminal items, archives through `state_trash.move_to_trash(reason="reset-machine")`, drops the fleet token, previous tokens, node credential and publisher pin exactly as `fleet/leave` does, writes `control_plane.defaults()` with the typed label, and reloads the registry. Settings wires it through `studio.resetThisMachine(named:)` with an in-app confirmation and `restartServices()`.
+- `StudioAPI.studioAddress` orders candidates deterministically and prefers the previously reported address while it is still among them; pinned by `tests/native/api_main.swift` (both properties fail when the fix is reverted).
+- `StudioViews.nodeIdentity` shows `Text("ID \(nodeId)")` again; `tests/test_machine_identity_edit.py` had been red on `main` before this release.
+- Memory mode and Role hold the operator's choice in the store while the save is in flight and put a refusal on the row; `savingWorkPolicy` now answers "Still saving your last change" rather than returning silently.
+- `fleet_nodes.MAX_REMOVED_SHOWN = 50` caps the published removed list; the tombstones are untouched.
+
 ## 0.6.262 — 2026-11-26
 
 - **Preparing this Mac's installer no longer leaves gigabytes of scratch files behind.** Each time the app's installer was built, the temporary copy it assembles was parked in the project's trash folder and kept there — 8.5 GB after one build. The build now assembles it in the system's temporary folder and removes it as soon as the installer is written. A failed build keeps its copy in that same temporary folder, where you can read it until the Mac restarts.
