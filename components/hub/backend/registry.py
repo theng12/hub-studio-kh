@@ -625,6 +625,17 @@ def label_for(machine: str) -> str:
     return load_labels().get(machine, machine)
 
 
+def reload_machine_metadata() -> None:
+    """Drop the cached labels and toggles so the next read comes from disk.
+
+    A machine reset archives both files; a cache left holding the old values would restore the very
+    names and switches it just removed.
+    """
+    global _labels_cache, _flags_cache
+    _labels_cache = None
+    _flags_cache = None
+
+
 def prune_machine_metadata(known_machines: set[str]) -> None:
     """Remove aliases/toggles whose machine is no longer registered."""
     global _labels_cache, _flags_cache

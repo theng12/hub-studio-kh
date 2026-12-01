@@ -938,6 +938,10 @@ PULL_MEMBERSHIP_PATHS = frozenset((
     ("POST", "/api/hub/fleet/leave"),
     ("POST", "/api/hub/fleet/adopt"),
     ("POST", "/api/hub/fleet/reset"),
+    # Resetting **this Mac** — its group, its name and its history — is the same decision as
+    # leaving the group, only more so. A controller that could queue it would turn one leaked
+    # group token into an erase-everything on each Mac it reaches.
+    ("POST", "/api/hub/reset"),
     # The rotation/handover push. It is fleet-reachable on purpose — a controller hands its nodes a
     # new credential and head that way — but a *replayed* one is a controller choosing this Mac's
     # membership, which is the case this list exists for.

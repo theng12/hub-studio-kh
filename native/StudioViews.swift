@@ -1345,6 +1345,10 @@ struct StudioContent: View {
     @State private var controllerDraft = ""
     /// The name being typed. Kept apart from the Hub's answer so the field does not fight the poll.
     @State private var machineNameDraft = ""
+    /// The name this Mac should carry after a from-scratch reset, and whether the confirmation is
+    /// up. A reset erases the identity and history in one press, so it is always confirmed first.
+    @State private var resetNameDraft = ""
+    @State private var confirmingMachineReset = false
     /// The Machine ID and the site being typed, same rule. Editable only while this Mac is not in a
     /// group; the Hub refuses the change as well, and its refusal is the authority.
     @State private var machineIdDraft = ""
@@ -7179,6 +7183,50 @@ struct StudioContent: View {
             .font(HubType.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
+    /// **Start this Mac over from a clean slate** — for a Mac being wiped before it is sold, lent
+    /// or set up again. Uninstall keeps the data directory and "Leave this group" keeps the
+    /// identity, so without this the old name, labels and job history came straight back.
+    ///
+    /// The name is typed here rather than reused from the field above because a reset is where the
+    /// operator decides what this Mac is called next; the field is seeded with the current name so
+    /// leaving it alone is a real choice too.
+    @ViewBuilder private var resetMacSettings: some View {
+        VStack(alignment: .leading, spacing: HubSpace.tight) {
+            Text("Name after reset").font(HubType.secondary)
+            TextField("This Mac's name, e.g. Studio Mini 01", text: $resetNameDraft)
+                .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+            HStack(alignment: .top) {
+                Button("Reset this Mac…") { confirmingMachineReset = true }
+                    .disabled(!connected)
+                Text("Forgets this Mac's group, its old name and labels and its job history, then starts again with the name above. Nothing is deleted: the old files are kept in this Hub's Trash Folder, and your models, outputs and voices are untouched.")
+                    .font(HubType.secondary).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = workspace.resetNote {
+                Text(note).font(HubType.secondary).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { resetNameDraft = workspace.controllerIdentity?.settings.machineName ?? "" }
+        .onChange(of: workspace.controllerIdentity?.settings.machineName) { _, value in
+            resetNameDraft = value ?? ""
+        }
+        .confirmationDialog("Reset this Mac?", isPresented: $confirmingMachineReset,
+                            titleVisibility: .visible) {
+            Button("Reset This Mac", role: .destructive) {
+                let name = resetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    // The Hub archived the state and wrote a fresh identity; the services restart
+                    // so they open onto it rather than the files they were already holding.
+                    if await workspace.resetThisMachine(name: name) { studio.restartServices() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This Mac forgets its group membership and its old name, labels and job history, and comes back with the name above and a fresh Machine ID. The services restart afterwards. Nothing is deleted — the old files are kept in this Hub's Trash Folder — and jobs still running are not stopped: the Hub refuses the reset until they are finished or cancelled.")
+        }
+    }
+
     private var settings: some View {
         PageScaffold(title: pageTitle(.settings),
                      status: localServicesReady
@@ -7194,6 +7242,9 @@ struct StudioContent: View {
             MasonryLayout(columns: windowWidth >= 1000 ? 2 : 1, spacing: HubSpace.xl) {
             HubSection("Startup") {
                 startupSettings
+            }
+            HubSection("Reset this Mac") {
+                resetMacSettings
             }
             HubSection("Work on this Mac") {
                 WorkPolicySettings(workspace: workspace, connected: connected)
