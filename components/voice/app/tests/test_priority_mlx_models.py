@@ -883,6 +883,8 @@ def test_voxcpm_long_form_speed_runs_once_after_join(
     monkeypatch.setattr(generation, "_release_device_memory", lambda device: None)
 
     manager = object.__new__(generation.GenerationManager)
+    manager._mlx_audio_model = None
+    manager._mlx_audio_model_repo = None
     manager._mlx_audio_get_model = lambda repo: "voxcpm-model"
     manager._resolve_mlx_kwargs = (
         lambda mode, family, model_entry, params, gen_kwargs: "zero-shot"
@@ -945,6 +947,8 @@ def test_qwen_regular_long_form_speed_runs_once_after_join(
     monkeypatch.setattr(generation, "_release_device_memory", lambda device: None)
 
     manager = object.__new__(generation.GenerationManager)
+    manager._mlx_audio_model = None
+    manager._mlx_audio_model_repo = None
     manager._mlx_audio_get_model = lambda repo: "qwen-regular-model"
     manager._resolve_mlx_kwargs = (
         lambda mode, family, model_entry, params, gen_kwargs: "custom (speaker=Ryan)"
@@ -1016,6 +1020,8 @@ def test_fish_audio_long_form_passes_no_speed_upstream_and_postprocesses_once(
     monkeypatch.setattr(generation, "_release_device_memory", lambda device: None)
 
     manager = object.__new__(generation.GenerationManager)
+    manager._mlx_audio_model = None
+    manager._mlx_audio_model_repo = None
     manager._mlx_audio_get_model = lambda repo: "fish-model"
     manager._resolve_mlx_kwargs = (
         lambda mode, family, model_entry, params, gen_kwargs: "clone + style"

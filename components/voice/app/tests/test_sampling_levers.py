@@ -164,6 +164,8 @@ def _render_breeze(tmp_path, monkeypatch, params):
     monkeypatch.setattr(generation, "_release_device_memory", lambda device: None)
     monkeypatch.setattr(generation, "_trim_model_terminal_silence", lambda *a, **k: 0.0)
     manager = object.__new__(generation.GenerationManager)
+    manager._mlx_audio_model = None
+    manager._mlx_audio_model_repo = None
     manager._mlx_audio_get_model = lambda repo: "breeze-model"
     job = generation.GenerationJob(job_id="breeze", mode="txt2speech", params={
         "text": "One quiet sentence.", "voice_design_prompt": "a calm narrator",
