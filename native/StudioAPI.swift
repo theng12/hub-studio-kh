@@ -3974,6 +3974,8 @@ final class NativeWorkspaceStore: ObservableObject {
     /// `roleNote` because the two live in different sections of the same page, and a rename note
     /// appearing under the role picker was already one confusing answer in the wrong place.
     @Published private(set) var identityNote: String?
+    /// What the last "Reset this Mac" concluded, in the Hub's own words, shown beside the control.
+    @Published private(set) var resetNote: String?
     @Published private(set) var fleetNodes: NativeFleetInventory?
     /// Every Mac in the fleet in one row each, for the fleet screen.
     @Published private(set) var fleetOverview: NativeFleetOverview?
@@ -7664,6 +7666,35 @@ final class NativeWorkspaceStore: ObservableObject {
 
     /// Name this Mac. A label for people, not an identity: routing and fleet membership are
     /// unaffected, which is why it can be changed at any time.
+    /// **Reset this Mac to a clean slate**: drop its group and archive its old name, labels and
+    /// job history, then come back with the given name and a fresh Machine ID.
+    ///
+    /// This is the action uninstall and "leave group" do not provide — both deliberately keep the
+    /// data directory and the identity, so a Mac prepared for a new owner came back with its old
+    /// name and history. Nothing is deleted: the Hub keeps the old files in its Trash Folder and
+    /// refuses while a job is still running, with a sentence naming the count. Returns true when
+    /// the Hub did it; the caller restarts the services so they open onto the fresh state.
+    @discardableResult
+    func resetThisMachine(name: String) async -> Bool {
+        guard let requestConnection = connectionID else { return false }
+        resetNote = nil
+        do {
+            let answer: HubMachineResetAnswer = try await sendJSON(
+                ["api", "hub", "reset"], method: "POST", body: MachineResetRequest(name: name))
+            guard connectionID == requestConnection else { return false }
+            let kept = answer.archived?.values.first.map { " The old files are kept at \($0)." } ?? ""
+            resetNote = "This Mac was reset and is now called \(answer.name ?? name)." + kept
+            error = nil
+            return true
+        } catch {
+            guard connectionID == requestConnection else { return false }
+            let message = Self.actionable(error, action: "Reset this Mac")
+            resetNote = message
+            self.error = message
+            return false
+        }
+    }
+
     func renameThisMachine(_ name: String) async {
         guard let requestConnection = connectionID else { return }
         roleNote = nil
@@ -11275,6 +11306,15 @@ private struct MachineIdentityRequest: Encodable {
     let controllerId: String
     let siteId: String
     let siteName: String
+}
+/// `POST /api/hub/reset`: the name this Mac should carry after the reset, and the Hub's receipt.
+private struct MachineResetRequest: Encodable { let name: String }
+private struct HubMachineResetAnswer: Decodable {
+    let ok: Bool
+    let name: String?
+    /// Where the old identity and history files were kept, `{what: path}`. Only the first path is
+    /// shown; the whole record is in the Hub's Trash Folder.
+    let archived: [String: String]?
 }
 /// `POST /api/hub/fleet` on this Mac with the Hub token: a rotation. `token` is omitted — the Hub
 /// mints the new value, so it never travels from the app.

@@ -3417,6 +3417,32 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                            "its own Connections page, then all of them can join this Mac again "
                            "with the new Fleet token shown here.")}
 
+    @app.post("/api/hub/reset")
+    def reset_this_mac(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """**Reset this Mac to a clean slate** — its group, its name, its labels and its history.
+
+        The companion to `POST /api/hub/fleet/reset`, which resets a *controller's roster*: this
+        one resets the *machine*. It is for a Mac being wiped before it is sold, lent or set up
+        again, where uninstall keeps the data directory and "leave group" keeps the identity — so
+        the old name, labels and job history would otherwise come straight back.
+
+        It refuses while work is in flight (409, in plain words), archives every identity and
+        history file into `_trash` (never deleting), drops the group's credentials exactly as
+        leaving the group does, and writes a fresh identity with the `name` in the body.
+
+        **Hub-token only, in neither credential's allowlist.** Resetting a Mac is its owner's
+        decision, and a Fleet or node credential that could do it would let one leaked group
+        secret erase every Mac in the fleet. `PULL_MEMBERSHIP_PATHS` also refuses a replayed copy.
+        """
+        from .backend import machine_reset
+        try:
+            receipt = machine_reset.reset_machine(
+                str((body or {}).get("name") or ""),
+                reload_registry=monitor.reload_registry)
+        except machine_reset.Refused as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return receipt
+
     @app.post("/api/hub/fleet/repoint")
     async def fleet_repoint(body: dict[str, Any]) -> dict[str, Any]:
         """**Move this Mac to another controller without re-joining it** (owner, 2026-10-25).
