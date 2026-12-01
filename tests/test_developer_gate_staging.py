@@ -29,11 +29,11 @@ ASSETS = {
     "packaging/developer-gates/library-portable.commands.json":
         "d0b8658d783c7680a96ad0c12526d3ab2ce2ae12c87edb733be20f25cbb3d9df",
     "packaging/developer-gates/library-portable.gate.json":
-        "a52e426b6863611cec2821a7632ccbcbf11bbd74e1565b8f562cece6dacda2de",
+        "8ceb1c2c743a30b29d7ebabb643426f5e6812e5aae08c3f78f6c91b3bf9dbca2",
     "packaging/developer-gates/library-portable.registry.json":
-        "832c6b986713ba04e43a14c9b161f34918018900867664b2e3469cad1f980197",
+        "41082819f2271af81dbe2ee2fea2793fd014b7caf07789e7e1868ba0a8859eb4",
     "packaging/developer-gates/library-portable.dependency-manifest.json":
-        "834672b41e83673892b7b9d5dc81d4e21066e39795bbf9ee10e9d52c0db74f23",
+        "69f66e288b2dabe4182277524d1709da8f3bd58a4d99ade118707dfbec9ca8b1",
     "packaging/developer-gates/official-tools.json":
         "83c6250e19a5cd89e1c34b03702ab1582be78cadb3a1984ff6ea30c1ad239f5c",
 }
