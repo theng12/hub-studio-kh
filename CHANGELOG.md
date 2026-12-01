@@ -2,7 +2,7 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
-## 0.6.263 — 2026-12-01
+## 0.6.263 — 2026-12-02
 
 - **Reset this Mac actually starts over.** Until now a Mac you reset came back with its old name, its old labels and its old job history, because uninstalling keeps your data on purpose. Settings now has **Reset this Mac**: it refuses while work is still running, leaves the group, moves the old name, labels, identity and history into the Hub's Trash Folder where you can still read them, and starts again under the name you type. Your models, outputs, voices and this Mac's own key are kept.
 - **A Mac's address on the Fleet page stops flickering.** A Mac re-picked its address every time it checked in, and with both Wi-Fi and Tailscale up that choice could change between check-ins. It now picks the same way every time and keeps the address it already reported while that address still exists.
