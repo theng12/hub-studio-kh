@@ -129,4 +129,11 @@ def test_a_job_that_waits_past_the_bound_is_handed_back_with_the_sentence(fixtur
     assert "waited" in item["error"] and "model-a" in item["error"]
     assert item["tries"] == 0, "nothing was attempted"
     assert "admission_wait_started_at" not in item and "_memory_handback" not in item
-    assert broker.machine_protection_snapshot() == {}, "a memory shortage is not a broken machine"
+    # The Mac keeps a reason line for the Fleet page (`note_refusal`), and nothing more: a memory
+    # shortage must never count a failure or cool the machine down. Asserting the rule rather than an
+    # empty dict is what stays true when the refused Mac takes work again and the line is cleared.
+    protection = broker.machine_protection_snapshot()["local"]
+    assert broker.machine_is_quarantined("local") is False, "a memory shortage is not a broken machine"
+    assert protection["failures"] == 0 and protection["cooldown_until"] is None
+    assert protection["refusal"]["code"] == "INSUFFICIENT_MEMORY"
+    assert "needs about 3.0 GB free" in protection["refusal"]["message"]

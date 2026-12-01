@@ -68,7 +68,13 @@ def test_repeated_memory_refusals_back_off_then_hand_the_job_back(fixture_monito
     assert item["retry_at"] is None
     assert "capacity_failures" not in item, "a finished item carries no capacity-wait state"
     assert len(releases) == broker.CAPACITY_HANDBACK_AFTER - 1, "the hand-back must not unload siblings again"
-    assert broker.machine_protection_snapshot() == {}, "a memory refusal is not a broken machine"
+    # Same rule as the admission hand-back: the Mac keeps a reason line, never a failure count or a
+    # cooldown, so a memory refusal cannot take the Mac out of work.
+    protection = broker.machine_protection_snapshot()["local"]
+    assert broker.machine_is_quarantined("local") is False, "a memory refusal is not a broken machine"
+    assert protection["failures"] == 0 and protection["cooldown_until"] is None
+    assert protection["refusal"]["code"] == "INSUFFICIENT_MEMORY"
+    assert "needs about 3.2 GB free" in protection["refusal"]["message"]
     public = broker.public_item(batch, item)
     assert public["error_code"] == "INSUFFICIENT_MEMORY"
 
