@@ -3532,6 +3532,52 @@ struct NativeAPITests {
         foreignSession.invalidateAndCancel()
 
         // ---------------------------------------------------------------------------------------
+        // The address a node advertises does not flip.
+        //
+        // The owner saw one Mac's Fleet row alternate between its LAN and Tailscale address: the
+        // node recomputes what it reports on every join and check-in, and `getifaddrs` promises no
+        // order. Two properties are pinned here — the same candidates always give the same address,
+        // and an address already reported is kept while it is still available.
+        // ---------------------------------------------------------------------------------------
+        let lanHigh = LocalAddress(address: "192.168.1.42", interface: "en0")
+        let lanLow = LocalAddress(address: "192.168.1.9", interface: "en0")
+        let tailnetAddress = LocalAddress(address: "100.101.102.103", interface: "utun4")
+        let lanController = URL(string: "http://192.168.1.21:47873")!
+        let tailnetController = URL(string: "http://100.64.0.7:47873")!
+        let bound = ["0.0.0.0"]
+        func advertised(_ candidates: [LocalAddress], controller: URL) -> String? {
+            NativeWorkspaceStore.studioAddress(for: controller, port: 47873, boundHosts: bound,
+                                               candidates: candidates)
+        }
+        let firstAnswer = advertised([lanHigh, lanLow, tailnetAddress], controller: lanController)
+        for order in [[tailnetAddress, lanHigh, lanLow],
+                      [lanLow, tailnetAddress, lanHigh],
+                      [tailnetAddress, lanLow, lanHigh]] {
+            require(advertised(order, controller: lanController) == firstAnswer,
+                    "the advertised address must not depend on interface order: "
+                    + "\(String(describing: firstAnswer)) vs "
+                    + "\(String(describing: advertised(order, controller: lanController)))")
+        }
+        // A LAN controller is told a LAN address, and addresses order as numbers (9 before 42).
+        require(firstAnswer == "http://192.168.1.9:47873",
+                "a LAN controller must get the lowest LAN address, got: \(String(describing: firstAnswer))")
+        require(advertised([lanHigh, lanLow, tailnetAddress], controller: tailnetController)
+                    == "http://100.101.102.103:47873",
+                "a tailnet controller must get the tailnet address")
+        // An address already reported is kept while it is available, even though the rule now
+        // prefers another one; and it is replaced the moment it is gone.
+        require(NativeWorkspaceStore.studioAddress(
+                    for: lanController, port: 47873, boundHosts: bound,
+                    candidates: [lanHigh, lanLow, tailnetAddress],
+                    previous: "http://192.168.1.42:47873") == "http://192.168.1.42:47873",
+                "an address already reported must be kept while it is still available")
+        require(NativeWorkspaceStore.studioAddress(
+                    for: lanController, port: 47873, boundHosts: bound,
+                    candidates: [lanLow, tailnetAddress],
+                    previous: "http://192.168.1.42:47873") == "http://192.168.1.9:47873",
+                "an address that is no longer available must be replaced")
+
+        // ---------------------------------------------------------------------------------------
         // B2/H11 — the connection light asks with a credential, and a refusal is its own state.
         // ---------------------------------------------------------------------------------------
         let healthStore = NativeWorkspaceStore(sessionConfiguration: configuration)

@@ -4052,6 +4052,10 @@ final class NativeWorkspaceStore: ObservableObject {
         var nodeCredential: String? = nil
     }
     var storedMembership: FleetMembership?
+    /// The address this Mac last reported to its controller. Kept while it is still available so
+    /// a check-in does not flip the roster row between two working addresses; it belongs to the
+    /// membership, so leaving clears it with the membership.
+    private var advertisedAddress: String?
     private var startupMembershipAttemptID: UUID?
     private var startupRejoinTask: Task<Bool, Never>?
     /// The backed-off periodic re-join a node keeps while its controller is not up. A single task,
@@ -7921,8 +7925,7 @@ final class NativeWorkspaceStore: ObservableObject {
             let nodeID = (controllerIdentity?.settings.controllerId ?? "studiohub-node")
                 .lowercased()
             let name = controllerIdentity?.settings.machineName ?? "Hub Studio KH"
-            guard let ownAddress = Self.studioAddress(for: target, port: baseURL?.port,
-                                                      boundHosts: boundHosts) else {
+            guard let ownAddress = advertisedStudioAddress(for: target, boundHosts: boundHosts) else {
                 throw NativeAPIError.message("This Mac is not reachable at any address a controller could use. Choose a network address under Connections → Fleet, restart the services, then join.")
             }
             // Report what this Mac actually runs, from its own Hub rather than an assumption:
@@ -8176,6 +8179,7 @@ final class NativeWorkspaceStore: ObservableObject {
             cleared = false
         }
         storedMembership = nil
+        advertisedAddress = nil
         controllerAddress = ""
         // This Mac's own node credential belonged to the controller it just left, so it goes with
         // the membership: keeping it would leave a working membership secret on a Mac that is
@@ -8531,8 +8535,7 @@ final class NativeWorkspaceStore: ObservableObject {
         // **This Mac's current address, every minute.** The roster address was written once, at
         // join, and a Mac never re-joins on its own — so a Mac that moved kept an address nothing
         // could correct, and its controller kept dialling the old one.
-        if let address = Self.studioAddress(for: target, port: baseURL?.port,
-                                            boundHosts: membership.boundHosts) {
+        if let address = advertisedStudioAddress(for: target, boundHosts: membership.boundHosts) {
             payload["address"] = address
         }
         if let resources = await localHubObject("/api/hub/resources?local_only=true") {
@@ -9166,19 +9169,53 @@ final class NativeWorkspaceStore: ObservableObject {
     ///
     /// A controller on the tailnet is given this Mac's Tailscale address and one on the LAN is
     /// given the LAN address, so the address offered is one that actually routes back.
-    static func studioAddress(for controller: URL, port: Int?, boundHosts: [String]) -> String? {
+    ///
+    /// **The same question always gets the same answer.** `getifaddrs` promises no order, and this
+    /// is recomputed on every join and check-in; picking from an unordered list is how one Mac's
+    /// Fleet row flipped between its LAN and Tailscale address. So the list is fully ordered, and
+    /// an address already reported is kept while it is still available.
+    static func studioAddress(for controller: URL, port: Int?, boundHosts: [String],
+                              candidates: [LocalAddress] = LocalAddresses.current(),
+                              previous: String? = nil) -> String? {
         guard let port else { return nil }
         // Only an address the Hub is actually listening on. Offering a LAN address while the
         // Hub is bound to loopback would produce a join that succeeds and a node the controller
         // can never reach - the exact silent failure this whole feature exists to avoid.
         let allowed = Set(boundHosts.filter { $0 != "127.0.0.1" && $0 != "0.0.0.0" })
         let wildcard = boundHosts.contains("0.0.0.0")
-        let candidates = LocalAddresses.current().filter { wildcard || allowed.contains($0.address) }
-        guard !candidates.isEmpty else { return nil }
+        let reachable = candidates.filter { wildcard || allowed.contains($0.address) }
+        guard !reachable.isEmpty else { return nil }
+        // Already reported and still reachable: keep it, so the controller's roster row does not
+        // flap between two working addresses.
+        if let previous, let host = URLComponents(string: previous)?.host,
+           reachable.contains(where: { $0.address == host }) {
+            return "http://\(host):\(port)"
+        }
         let controllerIsTailscale = (controller.host ?? "").hasPrefix("100.")
-        let preferred = candidates.first { $0.isTailscale == controllerIsTailscale }
-        guard let chosen = preferred ?? candidates.first else { return nil }
+        // Family that matches the controller first, then interface, then address as numbers
+        // (10 sorts after 9), so the answer never depends on the interface list's order.
+        let ordered = reachable.sorted { left, right in
+            if left.isTailscale != right.isTailscale {
+                return left.isTailscale == controllerIsTailscale
+            }
+            if left.interface != right.interface { return left.interface < right.interface }
+            return octets(left.address).lexicographicallyPrecedes(octets(right.address))
+        }
+        guard let chosen = ordered.first else { return nil }
         return "http://\(chosen.address):\(port)"
+    }
+
+    /// An IPv4 literal as its four numbers, for an address order that reads as numbers.
+    private static func octets(_ address: String) -> [Int] {
+        address.split(separator: ".").compactMap { Int($0) }
+    }
+
+    /// The address to report right now, keeping the one already reported while it still works.
+    private func advertisedStudioAddress(for controller: URL, boundHosts: [String]) -> String? {
+        let address = Self.studioAddress(for: controller, port: baseURL?.port,
+                                         boundHosts: boundHosts, previous: advertisedAddress)
+        if let address { advertisedAddress = address }
+        return address
     }
 
     /// Accept only a plain http address on a private, loopback or Tailscale IPv4 literal.
