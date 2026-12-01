@@ -8604,6 +8604,12 @@ struct StudioContent: View {
                     StatusBadge(text: role, status: .off)
                 }
             }
+            // The label alone cannot tell two similarly named Macs apart, and the id is what a
+            // controller routes by (owner, 2026-10-25: identifiers prominent, not a hover).
+            if let nodeId = row.node?.id, nodeId != "local" {
+                Text("ID \(nodeId)").font(HubType.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
             if let facts = nodeFactsLine(row) {
                 Text(facts).font(HubType.caption).foregroundStyle(.secondary)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
