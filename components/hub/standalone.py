@@ -2742,6 +2742,11 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                 row["chat_priority"] = registry_view.chat_priority("local")
                 row["function_enabled"] = registry_view.function_switches("local")
                 row["assigned_image_model"] = registry_view.assigned_image_model("local")
+                # The controller's own version, from the release it was staged from. Absent when
+                # it cannot be read, never a guess — the Gateway says "not reported" for that.
+                own_version = fleet.own_app_version()
+                if own_version is not None:
+                    row["app_version"] = own_version
             else:
                 snapshot = peers.cached(machine) or {}
                 entry = peers._cache.get(machine)
@@ -2792,6 +2797,9 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                     "workstation": workstation_row if isinstance(workstation_row, dict) else None,
                     **freshness,
                 }
+                remote_version = fleet.app_version_of(row)
+                if remote_version is not None:
+                    row["app_version"] = remote_version
                 policy_source = member if isinstance(member, dict) and (
                     "priority_order" in member or "chat_priority" in member) else snapshot
                 remote_order = (
@@ -2857,6 +2865,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             # A member this Mac probed carries its own host facts here; one learned from a
             # controller's roster does not, and stays blank rather than borrowing this Mac's.
             host = member.get("host") or {}
+            member_version = fleet.app_version_of(member)
             rows.append({
                 "machine": machine,
                 "label": str(member.get("label") or machine),
@@ -2864,6 +2873,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                 "address": member.get("address"),
                 "reachable": reachable,
                 "version": member.get("version"),
+                **({"app_version": member_version} if member_version is not None else {}),
                 "health": "up" if reachable else str(member.get("state") or "unknown"),
                 "detail": member.get("detail"),
                 "startup": member.get("startup"),

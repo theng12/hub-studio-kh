@@ -48,6 +48,11 @@ MAX_NODES = 64
 #: bounded by MAX_NODES.
 MAX_REMOVED_SHOWN = 50
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+#: What a version is, for the roster's `app_version`. A value outside this shape — `unknown` from
+#: a run that was not started from a release bundle, or anything malformed — is not a version and
+#: is left off the row, because the Gateway must be able to say "not reported" rather than show a
+#: number nobody can act on.
+_APP_VERSION = re.compile(r"\d+\.\d+\.\d+")
 # A join request is authenticated with the controller's own credential, so it is not a public
 # endpoint. The address is still validated: a controller must never be told to fetch an
 # arbitrary URL, which would turn a join into a request forgery against this Mac's network.
@@ -1878,6 +1883,12 @@ async def inventory(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     # used to cost one timeout per silent node: ten switched-off Macs turned the Fleet page into a
     # ten-timeout stall, which the app sees as the Hub not answering at all. Order is preserved.
     rows = list(await asyncio.gather(*(probe(nodes[node_id], client) for node_id in node_ids)))
+    # The version each Mac reported, in the one field the Gateway reads for "is this Mac behind".
+    # Absent when the Mac reported none that is a version; never guessed here.
+    for row in rows:
+        version = app_version_of(row)
+        if version is not None:
+            row["app_version"] = version
     # **Last seen.** One batched write for the machines that answered, so a page refresh is not
     # one file rewrite per Mac — and so "switched off" and "gone a month" stop looking the same
     # (M20/B1). The rows being published carry the same stamp, so this read reports it.
@@ -1917,11 +1928,16 @@ async def inventory(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     # decides "can this site own nodes" from this field, so a standalone location was advertised as
     # able to accept enrolments it would never manage.
     from . import control_plane
+    machine = this_machine()
+    own_version = own_app_version()
+    if own_version is not None:
+        # The controller states its own version the same way its nodes do; absent, never guessed.
+        machine["app_version"] = own_version
     return {
         "role": control_plane.load_settings()["role"],
         # Who is answering. A node reads this route to find out which group it is in, and a group
         # with no name on its head is a list of addresses rather than a pool.
-        "machine": this_machine(),
+        "machine": machine,
         "nodes": rows,
         # **The evicted machines, published rather than hidden.** The operator removes Macs to
         # sell them, so the list has to survive the removal and be visible — otherwise the only
@@ -1944,6 +1960,31 @@ async def inventory(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
             "previous_token_until": max((waiting[node] for node in on_previous), default=None),
         },
     }
+
+
+def app_version_of(row: dict[str, Any]) -> str | None:
+    """The Hub version a roster row carries, or `None` when it carries none that is a version.
+
+    The row's `version` is what the Mac itself reported: from the probe's `/api/hub/resources`
+    when the controller dialled it, or from its own check-in when it could not. Nothing here
+    invents one — an older Hub, a Mac that has not reported, and a development run all publish
+    the row without the field, which is the Gateway's "not reported".
+    """
+    value = str((row or {}).get("version") or "").strip()
+    return value if _APP_VERSION.fullmatch(value) else None
+
+
+def own_app_version() -> str | None:
+    """This Mac's own Hub version, from the release bundle it was staged from.
+
+    Only a **staged** release manifest counts, which is exactly what `_app_version()` reports as
+    the app's version: a development run from the checkout has no bundle version and publishes
+    the field absent, rather than a checkout number nobody shipped.
+    """
+    from components import app_version
+    manifest = app_version.release_manifest()
+    value = str((manifest or {}).get("version") or "").strip()
+    return value if _APP_VERSION.fullmatch(value) else None
 
 
 def this_machine() -> dict[str, str]:
@@ -2057,7 +2098,7 @@ def _member(row: dict[str, Any], *, role: str) -> dict[str, Any]:
     """
     machine = str(row.get("id") or "")
     order = _priority_order_of(row)
-    return {
+    out = {
         "machine": machine,
         "label": str(row.get("name") or machine),
         "role": role,
@@ -2095,6 +2136,10 @@ def _member(row: dict[str, Any], *, role: str) -> dict[str, Any]:
             and not isinstance(row.get("preferred_hold_remaining_s"), bool)
             else 0.0),
     }
+    version = app_version_of(row)
+    if version is not None:
+        out["app_version"] = version
+    return out
 
 
 STARTUP_RELAY_TIMEOUT = httpx.Timeout(30.0, connect=4.0)
