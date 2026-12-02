@@ -422,6 +422,36 @@ class ClaimPoolTests(unittest.TestCase):
         self.write_settings({"enabled": "true"})       # a string is not an explicit true
         self.assertFalse(claim_pool.enabled())
 
+    # -- the real runner: the Hub's own queue ---------------------------------
+    def test_a_claimed_job_runs_through_the_hub_queue_and_settles(self) -> None:
+        """`run_job_here` is the shipped runner: claimed job -> broker batch -> answer."""
+        from components.hub.backend import broker
+
+        envelopes: list[dict] = []
+        batch_id = "batch-" + secrets.token_hex(4)
+
+        def fake_submit(envelope):
+            envelopes.append(envelope)
+            broker.batches[batch_id] = {
+                "id": batch_id, "modality": envelope["modality"], "model": envelope["model"],
+                "created_at": time.time(),
+                "items": [{"index": 0, "state": "done", "machine": "this-mac",
+                           "artifact_path": "/tmp/harbour.png", "runtime_s": 1.2}],
+            }
+            return {"batch_id": batch_id, "items": 1}
+
+        self.addCleanup(lambda: broker.batches.pop(batch_id, None))
+        with patch.object(broker, "submit_batch", fake_submit), self.as_controller():
+            result = claim_pool.ClaimLoop().tick()      # the real executor, no stub
+
+        self.assertEqual("answered", result["action"], result)
+        self.assertEqual("flow::image-to-image-v3", envelopes[0]["model"])
+        self.assertEqual("a quiet harbour", envelopes[0]["items"][0]["prompt"])
+        answer = self.gateway.answers[0]["answer"]
+        self.assertEqual("succeeded", answer["state"])
+        self.assertEqual("image/png", answer["media_type"])
+        self.assertEqual(batch_id, answer["result"]["hub_batch_id"])
+
     # -- the envelope the broker receives ---------------------------------
     def test_a_claimed_job_becomes_the_batch_a_push_would_have_sent(self) -> None:
         envelope = claim_pool._envelope({
