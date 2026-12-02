@@ -2,6 +2,15 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
+## 0.6.265 — 2026-12-02
+
+- **The Gateway can now tell which build each Mac is running, and say when one is on an old copy.** Every Mac reports its own version in the roster its controller publishes to the Gateway, and the controller reports its own the same way.
+- **Nothing is guessed.** A Mac that cannot report a version is shown as not reporting one, never as a made-up number; an older Hub that reports nothing keeps working exactly as before.
+
+### Technical notes
+- `fleet_nodes.app_version_of()` / `own_app_version()`: the roster's `app_version` is the release manifest's version, validated as `\d+\.\d+\.\d+`; the field is absent when the Mac reports none or reports `unknown`. Applied to `/api/hub/fleet/nodes` rows (probe and check-in), the controller's `machine` entry, and every machine on `/api/hub/fleet/overview`.
+- `tests/test_fleet_app_version.py` (5 tests): a real controller and node staged from a 0.4.0 manifest, deliberately different from the checkout's VERSION, so a literal or copied constant fails; a malformed or `unknown` value is omitted; a node that reports no version still publishes and parses.
+
 ## 0.6.264 — 2026-12-02
 
 - **A fleet can now pull work from a Gateway instead of waiting for it to be pushed.** Turned on for a Mac, it claims one job at a time from the Gateway, runs it on its own workers and reports the result back. A controller claims for its whole group while it is running; if the controller goes away, each Mac can claim directly and pick the work up.
