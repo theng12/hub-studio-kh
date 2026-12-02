@@ -864,6 +864,11 @@ FLEET_ALLOWED = (
     # that redeems it is authenticated by that ticket, not by this token.
     ("POST", r"^/api/hub/fleet/nodes/[^/]+/unregister$"),
     ("POST", r"^/api/hub/fleet/nodes/connect$"),
+    # Pool claim tokens: a node asks its controller (its own credential, in `NODE_ALLOWED` too),
+    # and the controller revokes one by name. Minting is what hands out a Gateway credential,
+    # so only the two pool routes are here and nothing else changes scope.
+    ("POST", r"^/api/hub/fleet/claim-token$"),
+    ("DELETE", r"^/api/hub/fleet/claim-token/[^/]+$"),
 )
 _FLEET_ALLOWED = tuple((method, re.compile(pattern)) for method, pattern in FLEET_ALLOWED)
 
@@ -901,6 +906,9 @@ NODE_ALLOWED = (
     ("GET", r"^/api/hub/release/files/[A-Za-z0-9_.+-]+$"),
     ("GET", r"^/api/hub/release/blob/[0-9a-f]{64}$"),
     ("POST", r"^/api/hub/fleet/update-slot$"),
+    # A joined Mac's own pool token: the node asks its controller, the controller mints it on
+    # the Gateway. Revoking one is the controller's call, so only the mint is here.
+    ("POST", r"^/api/hub/fleet/claim-token$"),
 )
 _NODE_ALLOWED = tuple((method, re.compile(pattern)) for method, pattern in NODE_ALLOWED)
 

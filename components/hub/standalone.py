@@ -35,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from components.os_metadata import is_os_metadata
 from . import disk_governor, output_storage, standalone_config, workstation
 from .backend import auth, broker, cloud_guard, control_plane, ledger, model_ids, resources, routing as routing_rule
-from .backend import app_release, chat_deadline, chat_jobs, peers, release_sync, shared_voices, startup_control, transcription_jobs, update_drain, vocabulary
+from .backend import app_release, chat_deadline, chat_jobs, claim_pool, peers, release_sync, shared_voices, startup_control, transcription_jobs, update_drain, vocabulary
 from .backend import render_executor as render_executor_module, render_service
 from .backend.render_assets import RenderAssetStore
 from .backend.render_executor import (
@@ -2158,6 +2158,9 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             shared_voices.start_reconciler(monitor)
             from .backend import khu_agent
             khu_agent_task = _asyncio.create_task(khu_agent.loop())
+            # Off unless this Mac's fleet-claims.local.json says so; with it off nothing
+            # starts and dispatch is exactly as it was.
+            claim_pool.start()
             await control_plane.runtime.start(monitor, _app_version())
         try:
             yield
@@ -2167,6 +2170,7 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                 encode_probe_control.stop(), late_label_probe_control.stop(),
                 subtitle_probe_control.stop())
             if start_background:
+                claim_pool.stop()
                 if storage_sweep is not None:
                     attention_sweep.cancel()
                     storage_sweep.cancel()
@@ -3170,6 +3174,41 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         if own and result.get("state") == "member":
             fleet.note_status_seen(asked)
         return result
+
+    @app.get("/api/hub/fleet/claim-pool")
+    def claim_pool_settings() -> dict[str, Any]:
+        """The owner's switch for pulling work from the Gateway's pool, and whether it can act."""
+        return claim_pool.public_settings()
+
+    @app.put("/api/hub/fleet/claim-pool")
+    def set_claim_pool(payload: dict[str, Any]) -> dict[str, Any]:
+        """Turn the pool on or off for this Mac. Off by default; off leaves dispatch untouched."""
+        return claim_pool.write_settings(payload if isinstance(payload, dict) else {})
+
+    @app.post("/api/hub/fleet/claim-token")
+    def mint_claim_token(request: Request) -> dict[str, Any]:
+        """A node asks its controller for its own pool token; the controller mints it on the
+        Gateway and the token is handed back once, for this Mac to keep `0600`."""
+        from .backend import auth as hub_auth
+        actor = hub_auth._fleet_actor(request)
+        node_id = str(actor.get("node_id") or "") if actor.get("kind") == "node" else ""
+        if not node_id:
+            raise HTTPException(403, "a node's own credential asks for its own claim token")
+        try:
+            minted = claim_pool.mint_node_token(node_id)
+        except claim_pool.Refused as exc:
+            raise HTTPException(exc.status or 503,
+                                {"code": exc.code, "detail": exc.detail}) from exc
+        return {**minted, "gateway_url": claim_pool.gateway_url()}
+
+    @app.delete("/api/hub/fleet/claim-token/{node_id}")
+    def revoke_claim_token(node_id: str) -> dict[str, Any]:
+        """Revoke one node's pool token at the Gateway, without touching the rest of the fleet."""
+        try:
+            return {"revoked": claim_pool.revoke_node_token(node_id)}
+        except claim_pool.Refused as exc:
+            raise HTTPException(exc.status or 503,
+                                {"code": exc.code, "detail": exc.detail}) from exc
 
     @app.post("/api/hub/fleet/nodes/{node_id}/checkin")
     async def fleet_node_checkin(node_id: str, body: dict[str, Any],
