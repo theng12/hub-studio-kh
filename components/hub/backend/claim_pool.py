@@ -45,6 +45,11 @@ DEFAULT_POLL_SECONDS = 5.0
 NODE_GRANT_FILE = DATA_DIR / "fleet_claim_token.json"
 
 _TIMEOUT = httpx.Timeout(20.0, connect=3.0)
+#: An upload carries a file, so it gets its own, longer ceiling.
+_UPLOAD_TIMEOUT = httpx.Timeout(300.0, connect=3.0)
+#: The Gateway's artefact door ceiling, stated here so an oversize file is refused before it
+#: crosses the network rather than after. The Gateway enforces the same number.
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 _settings_cache: dict[str, Any] = {"stamp": None, "value": {}}
 
 
@@ -134,6 +139,21 @@ def write_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- the wire ---------------------------------------------------------------
+def _answer(response: httpx.Response) -> Any:
+    """The JSON body, or the Gateway's own refusal raised with its code and words."""
+    if response.status_code == 204:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if response.status_code >= 300:
+        payload = payload if isinstance(payload, dict) else {}
+        raise Refused(response.status_code, str(payload.get("code") or "POOL_REFUSED"),
+                      str(payload.get("detail") or response.text[:200]))
+    return payload
+
+
 class Client:
     """One claimant's view of the Gateway's pool. Every call raises `Refused`, never guesses."""
 
@@ -151,17 +171,35 @@ class Client:
                                      timeout=self.timeout)
         except httpx.HTTPError as exc:
             raise Refused(0, "GATEWAY_UNREACHABLE", f"could not reach the Gateway: {exc}") from exc
-        if response.status_code == 204:
-            return None
+        return _answer(response)
+
+    def upload_artifact(self, claim_id: str, fencing: int, media_type: str, path: str) -> Any:
+        """Upload one finished file under this lease, before its answer.
+
+        Streamed, never held whole: the door reads up to its ceiling and refuses past it. The
+        same refusal the Gateway states is raised here unchanged, so the answer can say it.
+        """
+        if not self.base_url or not self.token:
+            raise Refused(401, "BAD_CREDENTIAL", "this Mac has no Gateway pool credential")
         try:
-            payload = response.json()
-        except ValueError:
-            payload = None
-        if response.status_code >= 300:
-            payload = payload if isinstance(payload, dict) else {}
-            raise Refused(response.status_code, str(payload.get("code") or "POOL_REFUSED"),
-                          str(payload.get("detail") or response.text[:200]))
-        return payload
+            size = os.path.getsize(path)
+        except OSError as exc:
+            raise Refused(0, "ARTIFACT_UNREADABLE", f"the produced file cannot be read: {exc}") from exc
+        if size > MAX_ARTIFACT_BYTES:
+            raise Refused(413, "ARTIFACT_TOO_LARGE",
+                          f"an artefact may be at most {MAX_ARTIFACT_BYTES} bytes")
+        media = (media_type or "").split(";")[0].strip().lower() or "application/octet-stream"
+        try:
+            with open(path, "rb") as handle:
+                response = httpx.post(
+                    f"{self.base_url}/v1/fleet/claim/{claim_id}/artifact",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    files={"file": (os.path.basename(path), handle, media)},
+                    data={"mediaType": media, "fencing": str(int(fencing))},
+                    timeout=_UPLOAD_TIMEOUT)
+        except httpx.HTTPError as exc:
+            raise Refused(0, "GATEWAY_UNREACHABLE", f"could not reach the Gateway: {exc}") from exc
+        return _answer(response)
 
     def claim(self, *, kind: str, node_id: str | None = None,
               resident_models: list[str] | tuple[str, ...] = (),
@@ -337,15 +375,18 @@ def run_job_here(job: dict[str, Any], lost: threading.Event) -> dict[str, Any]:
     item = items[0]
     if item.get("state") == "done":
         path = str(item.get("artifact_path") or "")
+        artifacts = []
+        if path and os.path.isfile(path):
+            artifacts.append({"path": path,
+                              "media_type": _media_type(path) or "application/octet-stream"})
         return {
             "state": "succeeded",
             "result": {
                 "hub_batch_id": batch_id,
                 "hub_machine": item.get("machine") or item.get("studio"),
-                "hub_artifact_path": path,
                 "hub_runtime_s": item.get("runtime_s") or item.get("duration_s"),
             },
-            "media_type": _media_type(path),
+            "artifacts": artifacts,
         }
     return {"state": "failed", "error": {
         "code": str(item.get("error_code") or "HUB_JOB_FAILED"),
@@ -430,11 +471,50 @@ class ClaimLoop:
         if lost.is_set():
             # The job is back in the pool and may already be running elsewhere. Never answer.
             return {"action": "lost", "claim_id": claim_id}
+        refusal = None
+        if verdict.get("state") == "succeeded":
+            verdict, refusal = self._upload(client, claim_id, fencing, verdict)
+            if refusal is not None:
+                # Never "succeeded" when the file did not arrive. `_upload` turned the verdict
+                # into a failure in the Gateway's own words, which is what the answer carries.
+                log.warning("claim %s: artefact upload refused (%s): %s",
+                            claim_id, refusal.code, refusal.detail)
         try:
             client.answer(claim_id, fencing, verdict)
         except Refused as exc:
+            if refusal is not None:
+                return {"action": "upload-refused", "code": refusal.code,
+                        "answer_code": exc.code, "claim_id": claim_id}
             return {"action": "answer-refused", "code": exc.code, "claim_id": claim_id}
+        if refusal is not None:
+            return {"action": "upload-refused", "code": refusal.code,
+                    "state": verdict["state"], "claim_id": claim_id}
         return {"action": "answered", "claim_id": claim_id, "state": verdict["state"]}
+
+    def _upload(self, client: Client, claim_id: str, fencing: int,
+                verdict: dict[str, Any]) -> tuple[dict[str, Any], Refused | None]:
+        """Send every produced file under the lease, then hand back the answer to settle with.
+
+        The lease is checked inside the Gateway before a byte is kept, so a refused upload
+        settles nothing. On a refusal the job is answered **failed** with the Gateway's own
+        code and words; a text-only job (no paths) is answered exactly as before.
+        """
+        produced = [a for a in (verdict.get("artifacts") or []) if isinstance(a, dict)
+                    and a.get("path")]
+        if not produced:
+            return verdict, None
+        declared: list[dict[str, Any]] = []
+        for index, artifact in enumerate(produced):
+            path, media = str(artifact["path"]), str(artifact.get("media_type")
+                                                   or "application/octet-stream")
+            try:
+                client.upload_artifact(claim_id, fencing, media, path)
+            except Refused as exc:
+                return ({"state": "failed", "error": {
+                    "code": exc.code, "detail": exc.detail, "retryable": False}}, exc)
+            declared.append({"asset_id": str(index), "media_type": media,
+                             "bytes": os.path.getsize(path)})
+        return {**verdict, "artifacts": declared}, None
 
     def _beat_loop(self, client: Client, claim_id: str, fencing: int,
                    lost: threading.Event, stop: threading.Event) -> None:

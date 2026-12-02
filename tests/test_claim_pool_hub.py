@@ -17,13 +17,17 @@ the Gateway; this proves the Hub speaks it.
 """
 from __future__ import annotations
 
+import email.policy
 import json
+import os
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -47,11 +51,14 @@ class FakeGateway:
         self.heard: dict[str, float] = {}
         self.nodes: dict[str, dict] = {}
         self.answers: list[dict] = []
+        self.uploads: list[dict] = []
         self.requests: list[tuple[str, str]] = []
         self.lease_seconds = lease_seconds
+        self.max_artifact_bytes = 256 * 1024 * 1024
         self.enabled = True
         self._fencing = 0
         self._lock = threading.Lock()
+        self.artifact_dir = Path(tempfile.mkdtemp(prefix="fake-gateway-artifacts-"))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
@@ -60,6 +67,7 @@ class FakeGateway:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        shutil.rmtree(self.artifact_dir, ignore_errors=True)
 
     # -- state helpers -----------------------------------------------------
     def lapse_leases(self) -> None:
@@ -164,8 +172,16 @@ class FakeGateway:
                 verdict = body.get("answer") or {}
                 if verdict.get("state") not in ("succeeded", "failed"):
                     raise _Refusal(422, "ANSWER_INVALID")
+                declared = verdict.get("artifacts") if isinstance(verdict.get("artifacts"),
+                                                                  list) else []
+                job = self.jobs[row["job_id"]]
+                if verdict["state"] == "succeeded" and declared:
+                    present = [a for a in (job.get("artifacts") or [])
+                               if a.get("path") and os.path.isfile(str(a["path"]))]
+                    if len(present) < len(declared):
+                        raise _Refusal(409, "ARTIFACTS_MISSING")
                 row["state"] = "answered"
-                self.jobs[row["job_id"]]["state"] = verdict["state"]
+                job["state"] = verdict["state"]
                 self.answers.append({**body, "job_id": row["job_id"]})
                 return 200, {"settled": True, "state": verdict["state"],
                              "job_id": row["job_id"]}
@@ -188,6 +204,50 @@ class FakeGateway:
                                    for row in self.nodes.values()]}
         raise _Refusal(404, "NOT_FOUND")
 
+    def _upload_route(self, path: str, content_type: str, raw: bytes, who: dict) -> tuple[int, object]:
+        """POST /v1/fleet/claim/<claim_id>/artifact — fence first, then keep the bytes."""
+        claim_id = path.split("/")[4]
+        parsed = BytesParser(policy=email.policy.default).parsebytes(
+            b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+        fields: dict[str, str] = {}
+        file_bytes = b""
+        for part in parsed.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name == "file":
+                file_bytes = part.get_payload(decode=True) or b""
+            elif name:
+                fields[str(name)] = (part.get_payload(decode=True) or b"").decode()
+        with self._lock:
+            self._sweep(time.time())
+            try:
+                fence = int(fields.get("fencing") or "")
+            except ValueError:
+                raise _Refusal(422, "FENCE_INVALID") from None
+            row = self.leases.get(claim_id)
+            if not row or row["state"] != "active" or row["fencing"] != fence:
+                raise _Refusal(409, "LEASE_LAPSED")     # nothing kept
+            if row["owner"] != who["owner"]:
+                raise _Refusal(403, "LEASE_NOT_YOURS")
+            declared = (fields.get("mediaType") or "").split(";")[0].strip().lower()
+            if not declared or "/" not in declared:
+                raise _Refusal(422, "ARTIFACT_INVALID")
+            if len(file_bytes) > self.max_artifact_bytes:
+                raise _Refusal(413, "ARTIFACT_TOO_LARGE",
+                               f"an artefact may be at most {self.max_artifact_bytes} bytes")
+            if not file_bytes:
+                raise _Refusal(422, "ARTIFACT_INVALID")
+            job = self.jobs[row["job_id"]]
+            index = len(job.get("artifacts") or [])
+            stored = self.artifact_dir / f"{row['job_id']}-{index}.bin"
+            stored.write_bytes(file_bytes)
+            job.setdefault("artifacts", []).append(
+                {"asset_id": str(index), "path": str(stored),
+                 "media_type": declared, "bytes": len(file_bytes)})
+            job["state"] = "succeeded"       # `settle_result` settles on the upload
+            self.uploads.append({"claim_id": claim_id, "media_type": declared,
+                                 "content": file_bytes, "path": str(stored)})
+        return 200, {"uploaded": True, "job_id": row["job_id"], "bytes": len(file_bytes)}
+
     def _handler(self):
         gateway = self
 
@@ -206,8 +266,15 @@ class FakeGateway:
                     return self._send(503, {"code": "CLAIM_POOL_OFF"})
                 try:
                     who = gateway._claimant(self.headers.get("Authorization") or "")
-                    body = self._body() if method in ("POST", "PUT") else None
                     path = self.path.split("?", 1)[0]
+                    if (method == "POST" and path.startswith("/v1/fleet/claim/")
+                            and path.endswith("/artifact")):
+                        length = int(self.headers.get("Content-Length") or 0)
+                        raw = self.rfile.read(length) if length else b""
+                        status, payload = gateway._upload_route(
+                            path, self.headers.get("Content-Type") or "", raw, who)
+                        return self._send(status, payload)
+                    body = self._body() if method in ("POST", "PUT") else None
                     if method == "DELETE" and path.startswith("/v1/fleet/nodes/"):
                         if who["kind"] != "controller":
                             raise _Refusal(403, "CONTROLLER_ONLY")
@@ -222,7 +289,7 @@ class FakeGateway:
                     status, payload = gateway._answer_route(path, body, who)
                     return self._send(status, payload)
                 except _Refusal as exc:
-                    return self._send(exc.status, {"code": exc.code, "detail": exc.code})
+                    return self._send(exc.status, {"code": exc.code, "detail": exc.detail})
 
             def _send(self, status: int, payload) -> None:
                 raw = b"" if payload is None else json.dumps(payload).encode()
@@ -245,10 +312,11 @@ class FakeGateway:
 
 
 class _Refusal(Exception):
-    def __init__(self, status: int, code: str) -> None:
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
         super().__init__(code)
         self.status = status
         self.code = code
+        self.detail = detail or code
 
 
 def _job(job_id: str = "job-1", model: str = "flow::image-to-image-v3") -> dict:
@@ -424,9 +492,12 @@ class ClaimPoolTests(unittest.TestCase):
 
     # -- the real runner: the Hub's own queue ---------------------------------
     def test_a_claimed_job_runs_through_the_hub_queue_and_settles(self) -> None:
-        """`run_job_here` is the shipped runner: claimed job -> broker batch -> answer."""
+        """`run_job_here` is the shipped runner: claimed job -> broker batch -> upload -> answer."""
         from components.hub.backend import broker
 
+        payload = b"\x89PNG\r\n\x1a\n" + b"the harbour"
+        produced = self.root / "harbour.png"
+        produced.write_bytes(payload)
         envelopes: list[dict] = []
         batch_id = "batch-" + secrets.token_hex(4)
 
@@ -436,7 +507,7 @@ class ClaimPoolTests(unittest.TestCase):
                 "id": batch_id, "modality": envelope["modality"], "model": envelope["model"],
                 "created_at": time.time(),
                 "items": [{"index": 0, "state": "done", "machine": "this-mac",
-                           "artifact_path": "/tmp/harbour.png", "runtime_s": 1.2}],
+                           "artifact_path": str(produced), "runtime_s": 1.2}],
             }
             return {"batch_id": batch_id, "items": 1}
 
@@ -447,10 +518,68 @@ class ClaimPoolTests(unittest.TestCase):
         self.assertEqual("answered", result["action"], result)
         self.assertEqual("flow::image-to-image-v3", envelopes[0]["model"])
         self.assertEqual("a quiet harbour", envelopes[0]["items"][0]["prompt"])
+        # The bytes crossed before the answer, and the Gateway keeps them on disk.
+        self.assertEqual(1, len(self.gateway.uploads))
+        self.assertEqual(payload, self.gateway.uploads[0]["content"])
+        self.assertEqual("image/png", self.gateway.uploads[0]["media_type"])
         answer = self.gateway.answers[0]["answer"]
         self.assertEqual("succeeded", answer["state"])
-        self.assertEqual("image/png", answer["media_type"])
+        self.assertEqual([{"asset_id": "0", "media_type": "image/png", "bytes": len(payload)}],
+                         answer["artifacts"])
         self.assertEqual(batch_id, answer["result"]["hub_batch_id"])
+        stored = self.gateway.jobs["job-1"]["artifacts"][0]["path"]
+        self.assertEqual(payload, Path(stored).read_bytes(), "fetchable at the recorded path")
+
+    def test_a_text_only_claimed_job_settles_with_no_upload(self) -> None:
+        def execute(job, lost):
+            return {"state": "succeeded", "result": {"text": "hello"}}
+
+        with self.as_controller():
+            result = claim_pool.ClaimLoop(execute).tick()
+        self.assertEqual("answered", result["action"])
+        self.assertEqual([], self.gateway.uploads)
+        self.assertEqual("succeeded", self.gateway.jobs["job-1"]["state"])
+
+    def test_a_lapsed_lease_at_upload_time_is_surfaced_and_never_succeeds(self) -> None:
+        self.write_settings({"enabled": True, "gateway_url": self.gateway.url,
+                             "lease_seconds": 60})      # the beat thread must not interfere
+        produced = self.root / "late.png"
+        produced.write_bytes(b"late pixels")
+
+        def execute(job, lost):
+            self.gateway.lapse_leases()                 # the lease lapses under the run
+            return {"state": "succeeded", "result": {},
+                    "artifacts": [{"path": str(produced), "media_type": "image/png"}]}
+
+        with self.as_controller():
+            result = claim_pool.ClaimLoop(execute).tick()
+
+        self.assertEqual("upload-refused", result["action"], result)
+        self.assertEqual("LEASE_LAPSED", result["code"])
+        self.assertNotEqual("succeeded", self.gateway.jobs["job-1"]["state"],
+                            "a refused upload must never read succeeded")
+        self.assertEqual([], self.gateway.uploads, "nothing was kept")
+
+    def test_an_oversize_result_is_refused_with_the_ceiling_named(self) -> None:
+        self.gateway.max_artifact_bytes = 4
+        produced = self.root / "too-big.png"
+        produced.write_bytes(b"more than four bytes")
+
+        def execute(job, lost):
+            return {"state": "succeeded", "result": {},
+                    "artifacts": [{"path": str(produced), "media_type": "image/png"}]}
+
+        with self.as_controller():
+            result = claim_pool.ClaimLoop(execute).tick()
+
+        self.assertEqual("upload-refused", result["action"], result)
+        self.assertEqual("ARTIFACT_TOO_LARGE", result["code"])
+        self.assertEqual("failed", self.gateway.jobs["job-1"]["state"])
+        error = self.gateway.answers[0]["answer"]["error"]
+        self.assertEqual("ARTIFACT_TOO_LARGE", error["code"])
+        self.assertIn("4 bytes", error["detail"])
+
+
 
     # -- the envelope the broker receives ---------------------------------
     def test_a_claimed_job_becomes_the_batch_a_push_would_have_sent(self) -> None:
