@@ -2,6 +2,17 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
+## 0.6.264 — 2026-12-02
+
+- **A fleet can now pull work from a Gateway instead of waiting for it to be pushed.** Turned on for a Mac, it claims one job at a time from the Gateway, runs it on its own workers and reports the result back. A controller claims for its whole group while it is running; if the controller goes away, each Mac can claim directly and pick the work up.
+- **A finished job's file comes back with its result.** The Mac that ran the job uploads the produced file to the Gateway before it reports success, so the picture or recording is served from the same place as any other job's. A refused upload is never reported as a success: the job says it failed, and says why.
+- **Off by default.** With the switch off, nothing changes — jobs are dispatched exactly as before and no request leaves the Mac.
+
+### Technical notes
+- New `components/hub/backend/claim_pool.py`: a claimant for the Gateway's `/v1/fleet` pool. A controller authenticates with its Fleet token; a node asks its controller for a `gcn_` token (`POST /api/hub/fleet/claim-token`, minted through the Gateway, kept `0600`). The loop claims one job, runs it through the Hub's own broker — the same queue a pushed job uses — beats the lease while it runs, uploads each produced file under the lease (`POST /v1/fleet/claim/{id}/artifact`) and answers. A lapsed lease's answer is refused and never adopted; a refused upload is answered `failed` with the Gateway's code and sentence.
+- `components/hub/standalone.py`: `GET/PUT /api/hub/fleet/claim-pool` (the switch; off unless `fleet-claims.local.json` says `enabled: true`) and `POST/DELETE /api/hub/fleet/claim-token`, with the loop started only when the switch is on. `auth.py` classifies the token routes in the fleet and node allowlists.
+- `tests/test_claim_pool_hub.py` (14 tests): claim → run → upload → settle; a node token cannot mint; a revoked token is refused; a lapse hands the job to a node; a late answer is refused; oversize is refused with the ceiling named; text-only settles with no upload; off makes no request.
+
 ## 0.6.263 — 2026-12-02
 
 - **Reset this Mac actually starts over.** Until now a Mac you reset came back with its old name, its old labels and its old job history, because uninstalling keeps your data on purpose. Settings now has **Reset this Mac**: it refuses while work is still running, leaves the group, moves the old name, labels, identity and history into the Hub's Trash Folder where you can still read them, and starts again under the name you type. Your models, outputs, voices and this Mac's own key are kept.
