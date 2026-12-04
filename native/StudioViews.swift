@@ -523,7 +523,7 @@ private struct RenderDetailSheet: View {
         } else {
             HubBanner(status: .off, symbol: "arrow.up.forward.square",
                       title: "The video is not on this Mac any more",
-                      message: "An accepted render is returned to Story Studio and its files are retired here once Story acknowledges them, so this Hub no longer holds a copy. Story has the finished video.")
+                      message: "An accepted render is returned to Story Studio KH and its files are retired here once Story Studio KH acknowledges them, so this Hub no longer holds a copy. Story Studio KH has the finished video.")
         }
     }
 }
@@ -3936,7 +3936,7 @@ struct StudioContent: View {
                         }
                         if !noVideoModel {
                             Divider().padding(.top, 8)
-                            Text("Image-to-video is driven from Story Studio, which owns the scene images: it uploads the exact scene and submits the animation here. This page is the lane's own text-to-video surface.")
+                            Text("Image-to-video is driven from Story Studio KH, which owns the scene images: it uploads the exact scene and submits the animation here. This page is the lane's own text-to-video surface.")
                                 .font(HubType.secondary).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Button("Manage Video Models") { modelFilter = "Video"; studio.select(.models) }
@@ -6235,7 +6235,7 @@ struct StudioContent: View {
             let count = history.renders.count
             let failed = history.totals.failed
             return PageStatusLine(count == 0
-                                  ? "No final renders yet — videos Story Studio renders here appear automatically."
+                                  ? "No final renders yet — videos Story Studio KH renders here appear automatically."
                                   : "\(count) final \(count == 1 ? "render" : "renders") · newest first · last \(history.retentionDays ?? 90) days"
                                     + (failed > 0 ? " · \(failed) failed" : ""),
                                   tone: failed > 0 ? .warn : (count == 0 ? .off : .ok))
@@ -6375,7 +6375,7 @@ struct StudioContent: View {
                                          ? HubStatus.bad.textColor : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if render.outcome == "failed" {
-                        Text("Story Studio owns the retry for this episode; this Hub keeps the failure.")
+                        Text("Story Studio KH owns the retry for this episode; this Hub keeps the failure.")
                             .font(HubType.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -7749,7 +7749,7 @@ struct StudioContent: View {
                     connectionNote = "Fleet token copied"
                 }
             }
-            Text("Give this to GatewayKH so it can send work here and collect the results, and to every Mac that joins this controller. **This is the only token you hand out.**")
+            Text("Give this to Gateway Studio KH so it can send work here and collect the results, and to every Mac that joins this controller. **This is the only token you hand out.**")
                 .font(HubType.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("What it lets the holder do: send work to this Mac, follow that job, download the result, acknowledge it, cancel it or discard an uncertain one, read the model and fleet lists, and rename this Mac (its name only).")
                 .font(HubType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -7877,7 +7877,7 @@ struct StudioContent: View {
                 VStack(alignment: .leading, spacing: HubSpace.xs) {
                     Text("Handed over to \(target)\(moment.map { " on \(NativeWorkspaceStore.moment($0))" } ?? "")")
                         .font(HubType.rowTitle).textSelection(.enabled)
-                    Text("This controller is retired: it keeps its job history and refuses new remote work, so nothing should be sent here. Remove it from GatewayKH and wipe or sell it.")
+                    Text("This controller is retired: it keeps its job history and refuses new remote work, so nothing should be sent here. Remove it from Gateway Studio KH and wipe or sell it.")
                         .font(HubType.secondary).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -7910,7 +7910,7 @@ struct StudioContent: View {
                     HStack(alignment: .center) {
                         Button("Rotate Fleet token…") { confirmingRotation = true }
                             .disabled(!connected || workspace.fleetOperationRunning)
-                        Text("Gives every member a new token; hand it to GatewayKH afterwards.")
+                        Text("Gives every member a new token; hand it to Gateway Studio KH afterwards.")
                             .font(HubType.secondary).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -7997,7 +7997,7 @@ struct StudioContent: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let token = report.token, report.kind == .rotation {
                 VStack(alignment: .leading, spacing: HubSpace.xs) {
-                    Text("New Fleet token — give it to every member and to GatewayKH").font(HubType.caption)
+                    Text("New Fleet token — give it to every member and to Gateway Studio KH").font(HubType.caption)
                     SecretValue(value: token) { connectionNote = "Fleet token copied" }
                 }
             }
@@ -8025,11 +8025,11 @@ struct StudioContent: View {
         switch role {
         case "controller":
             return ("Make this Mac a controller?",
-                    "This Mac stops following its controller (if it had one) and becomes the head of its own group. The Hub mints a new Fleet token for it — the one it held belonged to the group it was in — so every Mac that is to join this one needs that new token, and GatewayKH has to be given this Mac's address and the new Fleet token to send it work.",
+                    "This Mac stops following its controller (if it had one) and becomes the head of its own group. The Hub mints a new Fleet token for it — the one it held belonged to the group it was in — so every Mac that is to join this one needs that new token, and Gateway Studio KH has to be given this Mac's address and the new Fleet token to send it work.",
                     "Make it a Controller")
         case "agent":
             return ("Make this Mac a node?",
-                    "This Mac stops running its own group and takes work from a controller instead. It keeps creating locally, but it stops accepting customer jobs directly and reaches GatewayKH through its controller. Join a controller from this page afterwards.",
+                    "This Mac stops running its own group and takes work from a controller instead. It keeps creating locally, but it stops accepting customer jobs directly and reaches Gateway Studio KH through its controller. Join a controller from this page afterwards.",
                     "Make it a Node")
         default:
             return ("Run this Mac on its own?",
@@ -8039,7 +8039,7 @@ struct StudioContent: View {
     }
 
     private var controllerSection: some View {
-        HubSection("Hub Studio KH & GatewayKH") {
+        HubSection("Hub Studio KH & Gateway Studio KH") {
             if let identity = workspace.controllerIdentity, let version = workspace.hubVersion {
                 ValueRow("Hub version", value: version.display)
                 ValueRow("Data store", value: identity.readiness.sqliteAuthoritative == true ? "Local, authoritative" : identity.settings.databaseMode)
@@ -8048,7 +8048,7 @@ struct StudioContent: View {
                 if let warning = identity.readiness.telemetryWarning {
                     Text(warning).font(HubType.secondary).foregroundStyle(HubStatus.warn.textColor)
                 }
-                Text("Jobs are recorded and claimed on this Mac. GatewayKH sends work to location controllers; Hub Studio KH manages local execution and reports the capabilities it actually has. This app offers no update channel it cannot honour.")
+                Text("Jobs are recorded and claimed on this Mac. Gateway Studio KH sends work to location controllers; Hub Studio KH manages local execution and reports the capabilities it actually has. This app offers no update channel it cannot honour.")
                     .font(HubType.secondary).foregroundStyle(.secondary)
             } else {
                 Text("Remote control is optional and not required to create assets locally.")
@@ -8337,7 +8337,7 @@ struct StudioContent: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("\(workspace.fleetNodes.map { "\($0.nodes.count) Mac\($0.nodes.count == 1 ? "" : "s")" } ?? "Every Mac on this roster") will be forgotten and every per-node credential on this controller revoked, and a new Fleet token will be minted. The old roster is kept in this Hub's Trash Folder, so nothing is lost. The Macs are not told: each one leaves from its own Connections page, and then joins this Mac again with the new token. GatewayKH needs the new token too.")
+                Text("\(workspace.fleetNodes.map { "\($0.nodes.count) Mac\($0.nodes.count == 1 ? "" : "s")" } ?? "Every Mac on this roster") will be forgotten and every per-node credential on this controller revoked, and a new Fleet token will be minted. The old roster is kept in this Hub's Trash Folder, so nothing is lost. The Macs are not told: each one leaves from its own Connections page, and then joins this Mac again with the new token. Gateway Studio KH needs the new token too.")
             }
         .confirmationDialog(
             "Rotate the Fleet token?",
@@ -8348,7 +8348,7 @@ struct StudioContent: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("A new Fleet token is minted and pushed to every joined Mac. The old one stops working immediately. Every member and GatewayKH must be given the new value; any Mac that refuses the old credential cannot be told automatically and has to be moved by hand — SSH over Tailscale.")
+                Text("A new Fleet token is minted and pushed to every joined Mac. The old one stops working immediately. Every member and Gateway Studio KH must be given the new value; any Mac that refuses the old credential cannot be told automatically and has to be moved by hand — SSH over Tailscale.")
             }
         .confirmationDialog(
             "Hand this group over to \(handoverAddress)?",
@@ -9352,9 +9352,9 @@ struct StudioContent: View {
     private func roleExplanation(_ role: String?) -> String {
         switch role {
         case "controller":
-            return "Other Macs on your network can send work here, and this Mac reports what the whole group is doing. GatewayKH sends work to this location controller."
+            return "Other Macs on your network can send work here, and this Mac reports what the whole group is doing. Gateway Studio KH sends work to this location controller."
         case "agent":
-            return "This Mac creates locally and does not accept customer jobs directly; a controller sends it work. This Mac does not contact GatewayKH directly."
+            return "This Mac creates locally and does not accept customer jobs directly; a controller sends it work. This Mac does not contact Gateway Studio KH directly."
         default:
             return "This Mac creates on its own. Nothing else can send it work and it contacts nothing else."
         }

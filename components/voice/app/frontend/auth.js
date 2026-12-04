@@ -60,7 +60,7 @@
     requestInit.headers = headers;
     let response = await nativeFetch(input, requestInit);
     if (response.status !== 401) return response;
-    const entered = await window.khPrompt("This Studio is protected. Enter the fleet token shown in StudioHub's Remote tab.");
+    const entered = await window.khPrompt("This Studio is protected. Enter the fleet token shown in Hub Studio KH under Connections.");
     if (!entered) return response;
     sessionStorage.setItem(key, entered.trim());
     headers.set("X-Studio-Token", entered.trim());

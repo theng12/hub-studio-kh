@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Voice Studio KH</title>
   <!-- Cache-busters: bump the ?v= string whenever the static assets are updated
-       so Pinokio's webview can't keep serving a stale build. The backend also
+       so webviews and browsers can't keep serving a stale build. The backend also
        sends Cache-Control: no-store for these paths as a belt-and-braces. -->
   <link rel="stylesheet" href="/assets/style.css?v=__APP_VERSION__" />
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
@@ -2140,7 +2140,7 @@
       <p class="muted">
         Transcribe audio into text and supported subtitle timing (SRT / VTT). Drop a clip below, or
         generate narration on the <a class="link-accent" @click="tab='generate'">Generate</a> tab first.
-        Story Studio and other apps drive this over the API — see the <a class="link-accent" @click="tab='api'">API</a> tab.
+        Story Studio KH and other apps drive this over the API — see the <a class="link-accent" @click="tab='api'">API</a> tab.
       </p>
 
       <div class="banner info" x-show="stt.available === false" x-cloak>
@@ -2267,9 +2267,10 @@
     <section class="card api-card">
       <h2>Server URL</h2>
       <p class="muted">
-        Use this as the base for all <code>/api/*</code> calls. For remote access from
-        your main Mac, set <code>PINOKIO_SHARE_LOCAL=true</code> in the <code>ENVIRONMENT</code>
-        file and restart — Pinokio will print a LAN URL alongside the local one.
+        Use this as the base for direct worker <code>/api/*</code> calls when authenticated with the
+        worker token. From Hub Studio KH or a joined fleet node, requests route through the Hub at
+        <code>/studio/voice/api/*</code> using the Hub or Fleet token shown under
+        <strong>Connections</strong> in Hub Studio KH.
       </p>
       <div class="code-block">
         <pre><code x-text="apiBase"></code></pre>
@@ -2366,7 +2367,7 @@
     <section class="page-head">
       <h1>Settings</h1>
       <p class="muted">
-        Persistent app-wide configuration. Stored in the external Studio Hub Voice state
+        Persistent app-wide configuration. Stored in the external Hub Studio KH state
         folder (never inside the immutable app bundle).
       </p>
     </section>
@@ -2469,7 +2470,7 @@
           <li><strong>No access to private or future gated voice models.</strong> A token lets Voice Studio download repositories your Hugging Face account is authorized to use.</li>
         </ul>
         <p class="muted">
-          The token is stored in the external Studio Hub Voice state folder, outside the app bundle.
+          The token is stored in the external Hub Studio KH state folder, outside the app bundle.
           It never leaves your Mac except as an <code>Authorization</code> header sent
           directly to <code>huggingface.co</code> during downloads. We never log it.
         </p>
@@ -2534,48 +2535,40 @@
           <button class="link small" @click="copyText(String(conn.bind_port))">copy</button>
         </div>
         <p class="muted hint">
-          Hardcoded in <code>start.js</code> so it survives every restart. If you
-          ever want to change it, edit the <code>--port</code> arg there and Stop → Start.
+          Managed and supervised by Hub Studio KH. The Hub listens on port <code>47873</code> by
+          default (configurable in Hub Studio KH).
         </p>
       </div>
 
       <details class="control-help" open>
-        <summary>How does direct API access work here?</summary>
+        <summary>How does API and network access work in Hub Studio KH?</summary>
         <p>
-          Our server is configured to bind on <strong>0.0.0.0</strong> at a fixed port
-          <strong x-text="conn.bind_port"></strong>, which means it listens on every
-          network interface (loopback + LAN + Tailscale). Any device that can reach
-          this Mac on that port can call the API directly — no Pinokio proxy needed,
-          no port-rotation surprises.
+          This Voice worker runs locally under Hub Studio KH on port
+          <strong x-text="conn.bind_port"></strong>. When you enable network access or join a fleet
+          in <strong>Hub Studio KH → Settings</strong>, Hub Studio KH serves authenticated fleet and
+          client traffic over your LAN or Tailscale interfaces and proxies Voice requests under
+          <code>/studio/voice/…</code>.
         </p>
         <p>
-          That's a deliberate trade-off from the "127.0.0.1-only secure default" you
-          might see in other apps:
+          All protected endpoints require token authentication:
         </p>
         <ul class="primer-body" style="padding-left: 18px;">
           <li>
-            <strong>Pro:</strong> stable URL, lower latency, full
-            <code>/docs</code> Swagger access from any device, easy scripting.
+            <strong>Hub &amp; Fleet access:</strong> clients use the Fleet token (or local Hub token)
+            displayed in <strong>Hub Studio KH → Connections</strong>.
           </li>
           <li>
-            <strong>Con:</strong> the API has no built-in authentication right now,
-            so <em>anything</em> on the network you bind to can call it. On a
-            personal Tailscale tailnet (only your own devices) that's fine — but
-            don't expose port <strong x-text="conn.bind_port"></strong> to the
-            public internet without adding an auth layer first.
+            <strong>Loopback vs. network reachability:</strong> standalone fresh installs default to
+            loopback-only (<code>127.0.0.1</code>) until you choose a role or enable network interfaces
+            in <strong>Hub Studio KH → Settings</strong>.
           </li>
         </ul>
-        <p class="muted">
-          To revert to the "secure default" (loopback only), edit
-          <code>start.js</code> and change <code>--host 0.0.0.0</code> back to
-          <code>--host 127.0.0.1</code>. Then access becomes Pinokio-UI-only again.
-        </p>
       </details>
 
-      <h3 class="net-h3">Reachable URLs — direct API access</h3>
+      <h3 class="net-h3">Reachable URLs — direct worker interfaces</h3>
       <p class="muted">
-        Hit these from curl, Python, your main Mac's browser, anywhere on your
-        LAN/tailnet. <code>/docs</code> on any of them opens the Swagger UI.
+        Detected interfaces on this Mac. Use Hub Studio KH's <strong>Connections</strong> address and
+        token for controller, Gateway Studio KH, or Story Studio KH integrations.
       </p>
       <div class="net-urls">
         <template x-for="addr in conn.addresses.filter(a => a.kind !== 'loopback')" :key="'direct-' + addr.ip">
@@ -2584,91 +2577,33 @@
                   x-text="addr.kind"></span>
             <code x-text="'http://' + addr.ip + ':' + conn.bind_port"></code>
             <button class="link small" @click="copyText('http://' + addr.ip + ':' + conn.bind_port)">copy</button>
-            <small class="muted">direct API</small>
+            <small class="muted">worker port</small>
           </div>
         </template>
         <p x-show="conn.addresses.filter(a => a.kind !== 'loopback').length === 0" class="muted">
-          No external network interfaces detected — this Mac is offline or has only loopback.
+          No external network interfaces detected — this Mac is offline or serving loopback only.
         </p>
       </div>
-
-      <h3 class="net-h3">Reachable URLs — via Pinokio UI</h3>
-      <p class="muted">
-        These open the Pinokio launcher itself; click into VoiceStudio from
-        there to use the UI on a remote device. Use these for "I want the
-        interactive web UI", not for scripted API calls.
-      </p>
-      <div class="net-urls">
-        <template x-for="addr in conn.addresses.filter(a => a.kind !== 'loopback')" :key="'pinokio-' + addr.ip">
-          <div class="net-row">
-            <span class="chip" :class="addr.kind === 'tailscale' ? 'ok' : (addr.kind === 'lan' ? '' : 'neutral')"
-                  x-text="addr.kind"></span>
-            <code x-text="'http://' + addr.ip + ':' + conn.pinokio_ui_port"></code>
-            <button class="link small" @click="copyText('http://' + addr.ip + ':' + conn.pinokio_ui_port)">copy</button>
-            <small class="muted">Pinokio UI</small>
-          </div>
-        </template>
-      </div>
-
-      <h3 class="net-h3">Share proxy status</h3>
-      <p class="muted" x-show="!conn.share_local_enabled">
-        ⚠ <code>PINOKIO_SHARE_LOCAL=false</code>. Direct API access from other devices
-        is currently disabled. To enable: open <code>ENVIRONMENT</code> in this
-        launcher folder, change <code>PINOKIO_SHARE_LOCAL=false</code> to
-        <code>true</code>, then <strong>Stop → Start</strong> VoiceStudio in Pinokio.
-      </p>
-      <p class="ok-text" x-show="conn.share_local_enabled">
-        ✓ <code>PINOKIO_SHARE_LOCAL=true</code>. Pinokio is exposing this app on a
-        network port — look in the <strong>Terminal</strong> tab for the printed share URL.
-      </p>
-      <p class="muted" x-show="conn.share_local_enabled && conn.share_local_port_fixed">
-        Fixed share port: <code x-text="conn.share_local_port_fixed"></code> (set via <code>PINOKIO_SHARE_LOCAL_PORT</code>).
-      </p>
-      <p class="muted" x-show="conn.share_local_enabled && !conn.share_local_port_fixed">
-        💡 The share port is currently random per session. To pin it for stable
-        scripting, set <code>PINOKIO_SHARE_LOCAL_PORT=&lt;a-number&gt;</code> in
-        <code>ENVIRONMENT</code>.
-      </p>
-      <p class="muted" x-show="conn.share_passcode_set">
-        🔒 Share proxy is passcode-protected (<code>PINOKIO_SHARE_PASSCODE</code> is set).
-      </p>
-      <p class="muted" x-show="conn.share_local_enabled && !conn.share_passcode_set">
-        ⚠ No <code>PINOKIO_SHARE_PASSCODE</code> set — anyone on your LAN/Tailnet
-        can call the API with no auth. Fine on a personal tailnet, risky on shared networks.
-      </p>
 
       <details class="control-help">
         <summary>Are these addresses stable?</summary>
         <ul class="primer-body" style="padding-left: 18px;">
           <li>
-            <strong>App port (<span x-text="conn.bind_port"></span>):</strong>
-            <span class="ok-text">Yes — pinned in start.js.</span>
-            We hardcoded port <strong x-text="conn.bind_port"></strong> so it
-            survives restarts and scripts can reliably target it. If it ever clashes
-            with another app, change the number in <code>start.js</code>.
+            <strong>Hub port (47873 default):</strong>
+            <span class="ok-text">Yes — managed by Hub Studio KH.</span>
+            Pinned across restarts so controllers, Gateway Studio KH, and Story Studio KH can
+            reconnect reliably. Change it in <strong>Hub Studio KH → Settings</strong> if needed.
           </li>
           <li>
-            <strong>Pinokio UI port (42000):</strong>
-            <span class="ok-text">Yes — stable.</span>
-            Pinokio's hardcoded default. Use this as your remote-access entry point.
-          </li>
-          <li>
-            <strong>LAN IP (192.168.x.y / 10.x.x.x):</strong>
+            <strong>LAN IP (local router):</strong>
             <span class="muted">Usually yes.</span>
             Assigned by your router via DHCP, typically stable for days or weeks.
             For permanence, set a DHCP reservation on your router.
           </li>
           <li>
-            <strong>Tailscale IP (100.x.x.x):</strong>
-            <span class="ok-text">Yes — permanent.</span>
-            Assigned by Tailscale per node, stable for the life of that machine in
-            your tailnet. Best choice for stable remote access.
-          </li>
-          <li>
-            <strong>Share proxy port:</strong>
-            <span class="muted">You control it.</span>
-            Set <code>PINOKIO_SHARE_LOCAL_PORT</code> in <code>ENVIRONMENT</code> for a
-            fixed value, leave it blank to let Pinokio pick random per session.
+            <strong>Tailscale IP:</strong>
+            <span class="ok-text">Yes — stable across networks.</span>
+            Assigned by Tailscale per Mac, ideal for reliable remote fleet connections.
           </li>
         </ul>
       </details>
@@ -2677,7 +2612,7 @@
     <section class="card">
       <h2>Where settings live</h2>
       <p class="muted">
-        The external Studio Hub Voice state folder contains the JSON settings this server
+        The external Hub Studio KH state folder contains the JSON settings this server
         reads on every request. Changes apply immediately, no server restart needed.
       </p>
     </section>
