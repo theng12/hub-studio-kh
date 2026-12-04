@@ -34,7 +34,7 @@ ALLOWED_GENDERS = {"m", "f", "n"}
 # The Gateway is the one authority for a voice's tags; the Hub keeps them and shows them. These
 # bounds only keep a malformed push from filling every voice list with one enormous tag.
 MAX_TAGS = 12
-MAX_TAG_CHARS = 24
+MAX_TAG_CHARS = 32
 TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504}
 
 _tasks: dict[str, asyncio.Task] = {}

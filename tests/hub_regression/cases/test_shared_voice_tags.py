@@ -90,3 +90,49 @@ def test_a_voice_pushed_without_tags_or_with_a_malformed_field_has_none(packaged
         assert _push(client, token, name="Aiden").json()["voice"]["tags"] == []
         assert _push(client, token, name="Bao", tags="not json",
                      audio=AUDIO + b"2").json()["voice"]["tags"] == []
+
+
+def test_gateway_notes_gender_and_32_char_tags_propagate_across_refresh(packaged_app):
+    from fastapi.testclient import TestClient
+    app, token = packaged_app
+    tag_32 = "x" * 32
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/hub/shared-voices",
+            data={
+                "name": "Dara",
+                "language": "km",
+                "gender": "f",
+                "license": "self-owned",
+                "notes": "Warm studio narrator",
+                "tags": json.dumps([tag_32, "narration"]),
+                "permission_acknowledged": "true",
+            },
+            files={"audio": ("reference.wav", AUDIO + b"3", "audio/wav")},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert created.status_code == 201, created.text
+        v1 = created.json()["voice"]
+        assert v1["notes"] == "Warm studio narrator"
+        assert v1["gender"] == "f"
+        assert v1["tags"] == [tag_32, "narration"]
+
+        refreshed = client.post(
+            "/api/hub/shared-voices",
+            data={
+                "name": "Dara",
+                "language": "km",
+                "gender": "n",
+                "license": "self-owned",
+                "notes": "Updated studio description",
+                "tags": json.dumps(["narration", "khmer"]),
+                "permission_acknowledged": "true",
+            },
+            files={"audio": ("reference.wav", AUDIO + b"3", "audio/wav")},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        v2 = refreshed.json()["voice"]
+        assert v2["notes"] == "Updated studio description"
+        assert v2["gender"] == "n"
+        assert v2["tags"] == ["narration", "khmer"]
