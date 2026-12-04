@@ -4759,7 +4759,7 @@ final class NativeWorkspaceStore: ObservableObject {
                             model: batch.model ?? "",
                             createdAt: batch.createdAt,
                             outputURL: nil,
-                            error: nil))
+                            error: subtitleJobs.first(where: { $0.id == batch.id })?.error))
                     }
                 }
                 if jobsValue == nil || subtitleValue == nil {
@@ -6992,10 +6992,40 @@ final class NativeWorkspaceStore: ObservableObject {
         } catch { if connectionID == requestConnection { self.error = Self.actionable(error, action: "Start the model download") } }
     }
 
-    /// Clear a finished download's row (a failed one keeps its reason on screen until then).
+    /// Clear a finished or failed download's row locally and on the Hub so it stays gone across refreshes.
     func dismissDownload(_ job: NativeDownload) {
         finishedHubDownloads.removeValue(forKey: job.id)
+        lastHubDownloads.removeAll { $0.id == job.id }
         downloads.removeAll { $0.id == job.id }
+        guard let requestConnection = connectionID else { return }
+        Task { [weak self] in
+            guard let self, self.connectionID == requestConnection else { return }
+            let _: HubClearResponse? = try? await self.sendJSON(
+                ["api", "hub", "model-downloads", "clear"], method: "POST",
+                body: HubClearDownloadsRequest(runId: job.id))
+            if self.connectionID == requestConnection {
+                await self.refresh()
+            }
+        }
+    }
+
+    /// Clear every terminal download or import run from history.
+    func clearFinishedDownloads() async {
+        for (id, run) in finishedHubDownloads where !["queued", "running", "recovery_pending", "paused"].contains(run.state) {
+            finishedHubDownloads.removeValue(forKey: id)
+        }
+        guard let requestConnection = connectionID else { return }
+        do {
+            let _: HubClearResponse = try await sendJSON(
+                ["api", "hub", "model-downloads", "clear"], method: "POST",
+                body: HubClearDownloadsRequest(runId: nil))
+            guard connectionID == requestConnection else { return }
+            await refresh()
+        } catch {
+            if connectionID == requestConnection {
+                self.error = Self.actionable(error, action: "Clear finished downloads")
+            }
+        }
     }
 
     /// Put a paused import back in the queue (the drive came back).
@@ -7043,6 +7073,8 @@ final class NativeWorkspaceStore: ObservableObject {
                 ["api", "hub", "model-packages", package.packageId, "import"],
                 method: "POST", body: HubModelImport(sourceFolder: folder.path))
             guard connectionID == requestConnection else { return }
+            hubDownloadRuns[run.id] = model.repo
+            try? saveHubDownloadRuns()
             modelNote = run.state == "queued"
                 ? "Queued \(model.label) behind the import already running."
                 : "Importing \(model.label) from \(folder.lastPathComponent)."
@@ -7165,6 +7197,83 @@ final class NativeWorkspaceStore: ObservableObject {
         } catch {
             if connectionID == requestConnection {
                 self.error = Self.actionable(error, action: "Cancel the subtitle job")
+            }
+        }
+    }
+
+    /// Put a failed subtitle item back in the queue using the transcription retry route.
+    func retrySubtitleJob(_ job: NativeJob) async {
+        guard let requestConnection = connectionID else { return }
+        do {
+            let _: EmptyResponse = try await sendEmpty(
+                ["api", "hub", "transcription", "jobs", job.id, "items", String(job.itemIndex), "retry"],
+                method: "POST")
+            guard connectionID == requestConnection else { return }
+            finishedJobCache.removeValue(forKey: job.id)
+            await refresh()
+        } catch {
+            if connectionID == requestConnection {
+                self.error = Self.actionable(error, action: "Retry the subtitle job")
+            }
+        }
+    }
+
+    private static func hubModality(for function: StudioFunction) -> String {
+        switch function {
+        case .audio: return "voice"
+        case .transcription: return "transcription"
+        case .image: return "image"
+        case .music: return "music"
+        case .video: return "video"
+        case .chat: return "chat"
+        }
+    }
+
+    /// Remove one terminal job batch from history without touching generated output files.
+    func clearJob(_ job: NativeJob, for function: StudioFunction) async {
+        guard let requestConnection = connectionID else { return }
+        do {
+            let _: HubClearResponse = try await sendJSON(
+                ["api", "hub", "jobs", "clear"], method: "POST",
+                body: HubClearJobsRequest(batchId: job.id, modality: Self.hubModality(for: function)))
+            guard connectionID == requestConnection else { return }
+            finishedJobCache.removeValue(forKey: job.id)
+            await refresh()
+        } catch {
+            if connectionID == requestConnection {
+                self.error = Self.actionable(error, action: "Clear the job")
+            }
+        }
+    }
+
+    /// Clear all terminal job batches in the selected Studio (or all Studios when nil).
+    func clearFinishedJobs(for function: StudioFunction? = nil) async {
+        guard let requestConnection = connectionID else { return }
+        do {
+            let modality = function.map(Self.hubModality(for:))
+            let _: HubClearResponse = try await sendJSON(
+                ["api", "hub", "jobs", "clear"], method: "POST",
+                body: HubClearJobsRequest(batchId: nil, modality: modality))
+            guard connectionID == requestConnection else { return }
+            if modality == nil {
+                finishedJobCache.removeAll()
+            } else {
+                let ids: Set<String>
+                switch function {
+                case .audio: ids = Set(audioJobs.map(\.id))
+                case .image: ids = Set(imageJobs.map(\.id))
+                case .music: ids = Set(musicJobs.map(\.id))
+                case .video: ids = Set(videoJobs.map(\.id))
+                case .transcription: ids = Set(subtitleJobs.map(\.id))
+                case .chat: ids = Set(chatJobs.map(\.id))
+                case nil: ids = []
+                }
+                for id in ids { finishedJobCache.removeValue(forKey: id) }
+            }
+            await refresh()
+        } catch {
+            if connectionID == requestConnection {
+                self.error = Self.actionable(error, action: "Clear finished jobs")
             }
         }
     }
@@ -12487,4 +12596,12 @@ private struct TokenStatusWire: Decodable {
 }
 private struct TokenRequest: Encodable { let hfToken: String }
 private struct TokenTestWire: Decodable { let name: String?; let type: String?; let orgs: [String]? }
+private struct HubClearJobsRequest: Encodable {
+    let batchId: String?
+    let modality: String?
+}
+private struct HubClearDownloadsRequest: Encodable {
+    let runId: String?
+}
+private struct HubClearResponse: Decodable { let ok: Bool; let cleared: Int? }
 private struct EmptyResponse: Decodable {}

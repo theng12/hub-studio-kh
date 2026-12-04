@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +21,7 @@ class InsufficientDiskSpace(Exception):
 
 
 _processes: dict[str, subprocess.Popen] = {}
+_import_threads: set[str] = set()
 _lock = threading.RLock()
 _PARENT_WATCH = (
     "import os,subprocess,sys,time\n"
@@ -82,7 +84,10 @@ def _public(run: dict) -> dict:
     if run.get("staging") and run.get("state") in {"running", "recovery_pending"}:
         out["bytes_done"] = _dir_bytes(run["staging"])
     if run.get("state") in {"error", "interrupted"}:
-        out["error_tail"] = _error_tail(run["id"])
+        tail = _error_tail(run["id"])
+        if not tail and run.get("reason"):
+            tail = str(run.get("reason"))[-1200:]
+        out["error_tail"] = tail
     if run.get("source") == "lan" and (fell := _lan_fallback(run["id"])):
         out.setdefault("source_used", fell[0])   # a finished run keeps what its closing JSON said
         out["lan_error"] = fell[1]
@@ -150,7 +155,9 @@ def reconcile() -> dict:
         # A prior process has a parent-watch wrapper that exits its downloader.
         # Leave it a bounded grace period, then permit an explicit retry.
         for run in value["runs"].values():
-            if run.get("state") == "running" and run.get("id") not in _processes:
+            if (run.get("state") == "running"
+                    and run.get("id") not in _processes
+                    and run.get("id") not in _import_threads):
                 run["state"] = "recovery_pending"
                 run["recovery_pending_at"] = time.time()
                 run["recovery_note"] = "waiting for the prior Hub-owned downloader to exit"
@@ -227,8 +234,13 @@ def _launch(run: dict) -> None:
     request = run.get("request") or {}
     if request.get("kind") == "import":
         run.update(state="running", started_at=time.time(), pid=None)
-        threading.Thread(target=_run_import, args=(run["id"],), daemon=True,
-                         name=f"model-import-{run['id'][:8]}").start()
+        _import_threads.add(run["id"])
+        try:
+            threading.Thread(target=_run_import, args=(run["id"],), daemon=True,
+                             name=f"model-import-{run['id'][:8]}").start()
+        except Exception:
+            _import_threads.discard(run["id"])
+            raise
         return
     output = Path(request["root"]) / "output.log"
     stream = output.open("a", encoding="utf-8")
@@ -252,41 +264,47 @@ def _run_import(run_id: str) -> None:
     behind a download in the same library instead of taking the library lock's refusal.
     """
     from components import model_packages
-    with _lock:
-        value = _read()
-        run = value["runs"].get(run_id)
-        if run is None:
-            return
-        request = run.get("request") or {}
-        manifest, source = request.get("manifest"), Path(request.get("source") or "")
-        library = Path(_library_of(run))
-    state, reason = "done", None
     try:
-        model_packages.import_folder(manifest, source, library,
-                                     catalog=request.get("catalog"))
-    except model_packages.PackageError as exc:
-        text = str(exc)
-        if "Another model import is active" in text and int(run.get("waited") or 0) < 3:
-            with _lock:
-                store = _read()
-                row = store["runs"].get(run_id)
-                if row is not None:
-                    row.update(state="queued", waited=int(row.get("waited") or 0) + 1)
-                    _pump(store)
-                    _write(store)
-            return
-        state, reason = "error", text
-    except (OSError, ValueError) as exc:
-        state, reason = "error", str(exc)
-    with _lock:
-        store = _read()
-        row = store["runs"].get(run_id)
-        if row is not None and row.get("state") not in {"cancelled"}:
-            row.update(state=state, finished_at=time.time())
-            if reason:
-                row["reason"] = reason
-        _pump(store)
-        _write(store)
+        with _lock:
+            value = _read()
+            run = value["runs"].get(run_id)
+            if run is None:
+                return
+            request = run.get("request") or {}
+            manifest, source = request.get("manifest"), Path(request.get("source") or "")
+            library = Path(_library_of(run))
+        state, reason = "done", None
+        try:
+            model_packages.import_folder(manifest, source, library,
+                                         catalog=request.get("catalog"))
+        except model_packages.PackageError as exc:
+            text = str(exc)
+            if "Another model import is active" in text and int(run.get("waited") or 0) < 3:
+                with _lock:
+                    store = _read()
+                    row = store["runs"].get(run_id)
+                    if row is not None:
+                        row.update(state="queued", waited=int(row.get("waited") or 0) + 1)
+                        _pump(store)
+                        _write(store)
+                return
+            state, reason = "error", text
+        except (OSError, ValueError) as exc:
+            state, reason = "error", str(exc)
+        except Exception as exc:  # noqa: BLE001 - unexpected failures must settle out of running
+            state, reason = "error", f"{type(exc).__name__}: {exc}"
+        with _lock:
+            store = _read()
+            row = store["runs"].get(run_id)
+            if row is not None and row.get("state") not in {"cancelled"}:
+                row.update(state=state, finished_at=time.time())
+                if reason:
+                    row["reason"] = reason
+            _pump(store)
+            _write(store)
+    finally:
+        with _lock:
+            _import_threads.discard(run_id)
 
 
 def enqueue_import(*, package_id: str, manifest: dict, library: Path, source_folder: Path,
@@ -504,6 +522,30 @@ def resume(run_id: str) -> dict | None:
             _pump(value)
             _write(value)
         return _with_position(run, value)
+
+
+TERMINAL_STATES = {"done", "cancelled", "error", "interrupted"}
+
+
+def clear_finished_runs(run_id: str | None = None) -> dict:
+    """Remove terminal model-download or import runs from history without touching active work."""
+    with _lock:
+        value = reconcile()
+        runs = value.get("runs") or {}
+        cleared_ids: list[str] = []
+        for candidate_id, run in list(runs.items()):
+            if run_id is not None and candidate_id != run_id:
+                continue
+            if run.get("state") not in TERMINAL_STATES:
+                continue
+            cleared_ids.append(candidate_id)
+            runs.pop(candidate_id, None)
+            run_dir = (run.get("request") or {}).get("root")
+            if isinstance(run_dir, str) and run_dir:
+                shutil.rmtree(run_dir, ignore_errors=True)
+        if cleared_ids:
+            _write(value)
+        return {"cleared": len(cleared_ids), "run_ids": cleared_ids}
 
 
 def shutdown() -> None:

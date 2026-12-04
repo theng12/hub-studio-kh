@@ -14,7 +14,7 @@ struct StudioWindow: View {
                 .environment(\.hubWindowWidth, proxy.size.width)
                 .environment(\.hubWindowHeight, proxy.size.height)
         }
-        .frame(minWidth: 720, minHeight: 520)
+        .frame(minWidth: 980, minHeight: 620)
     }
 }
 
@@ -3284,6 +3284,11 @@ struct StudioContent: View {
         Button("Retry") { Task { await workspace.retryJob(job) } }.disabled(!connected).rowAction()
     }
 
+    /// Removes one terminal job batch from history without deleting any generated asset.
+    @ViewBuilder private func clearJobButton(_ job: NativeJob, for function: StudioFunction) -> some View {
+        Button("Clear") { Task { await workspace.clearJob(job, for: function) } }.disabled(!connected).rowAction()
+    }
+
     /// "FLUX.2 klein 4B · 1536×1024 · 4 steps · guidance 1 · seed 48201": the facts that identify an
     /// image and let it be made again, in one line. Nothing is invented: a job another client filed
     /// states what it states.
@@ -4174,6 +4179,7 @@ struct StudioContent: View {
                             audioRecentPane
                                 .frame(width: max(280, contentWidth / 3), height: 380, alignment: .topLeading)
                         }
+                        Divider()
                         audioGenerationSection
                     }
                     .padding(.bottom, HubSpace.l)
@@ -6486,6 +6492,17 @@ struct StudioContent: View {
                         Button("Clear") { jobSearch = "" }.hubRowControl()
                     }
                     Spacer(minLength: 0)
+                    if historyTab == .downloads {
+                        if workspace.downloads.contains(where: { !active($0.state) }) {
+                            Button("Clear Finished") {
+                                Task { await workspace.clearFinishedDownloads() }
+                            }.disabled(!connected).hubRowControl()
+                        }
+                    } else if jobsInScope.contains(where: { !active($0.job.state) && $0.job.state != "uncertain" }) {
+                        Button("Clear Finished") {
+                            Task { await workspace.clearFinishedJobs(for: historyTab.studio) }
+                        }.disabled(!connected).hubRowControl()
+                    }
                 }
                 if workspace.transcribing { transcriptionActivity }
                 // A tab for a Studio the Hub files nothing for is not nothing to show: it is the
@@ -6645,6 +6662,14 @@ struct StudioContent: View {
                         }.disabled(!connected).rowAction()
                     } else if active(job.state) {
                         Button("Cancel") { Task { await workspace.cancelSubtitle(job) } }.disabled(!connected).rowAction()
+                    } else {
+                        if job.state == "error" {
+                            Button("Retry") { Task { await workspace.retrySubtitleJob(job) } }
+                                .disabled(!connected).rowAction()
+                        }
+                        if job.state != "uncertain" {
+                            clearJobButton(job, for: .transcription)
+                        }
                     }
                 }
             }
@@ -6686,12 +6711,15 @@ struct StudioContent: View {
                                         in: RoundedRectangle(cornerRadius: HubRadius.control))
                     }
                 }
-                // Only a real answer has anything to copy or save. A failed attempt offers
-                // neither, because there is nothing there to offer.
-                if job.state == "done", !job.answer.isEmpty {
-                    RowActions {
+                // Only a real answer has anything to copy or save. A failed or cancelled attempt
+                // still offers Clear so terminal non-file rows can leave the history cleanly.
+                RowActions {
+                    if job.state == "done", !job.answer.isEmpty {
                         Button("Copy Answer") { copyAnswer(job) }.rowAction()
                         Button("Save…") { saveAnswer(job) }.rowAction()
+                    }
+                    if !active(job.state) && job.state != "uncertain" {
+                        clearJobButton(job, for: .chat)
                     }
                 }
             }
@@ -6898,7 +6926,7 @@ struct StudioContent: View {
                 if active(download.state) {
                     Button("Cancel") { Task { await workspace.cancelDownload(download) } }
                         .disabled(!connected).rowAction()
-                } else if download.error != nil {
+                } else {
                     Button("Dismiss") { workspace.dismissDownload(download) }.rowAction()
                 }
             }
@@ -7655,8 +7683,22 @@ struct StudioContent: View {
                 ValueRow("Address") {
                     Text(url.absoluteString).textSelection(.enabled).multilineTextAlignment(.trailing)
                 }
-                Text("Reachable only from this Mac on the loopback interface. A location controller reaches this Hub over the network; this build serves the loopback address.")
-                    .font(HubType.secondary).foregroundStyle(.secondary)
+                let networkHosts = studio.configuration.listenHosts.filter {
+                    $0 != "127.0.0.1" && $0 != "::1" && $0 != "localhost"
+                }
+                if networkHosts.isEmpty {
+                    Text("Reachable only from this Mac on the loopback interface. Turn on network access in Settings so a controller or joined Mac can reach this Hub.")
+                        .font(HubType.secondary).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if networkHosts.contains("0.0.0.0") {
+                    Text("Serving on all network interfaces on port \(String(studio.configuration.port)) (plus loopback \(url.absoluteString)), so a controller or joined Mac can reach this Hub.")
+                        .font(HubType.secondary).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Serving on \(networkHosts.joined(separator: ", ")) on port \(String(studio.configuration.port)) (plus loopback \(url.absoluteString)), so a controller or joined Mac can reach this Hub.")
+                        .font(HubType.secondary).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let identity = workspace.controllerIdentity {
                     ValueRow("Accepts customer jobs", value: identity.readiness.ready ? "Yes" : "No")
                     DiagnosticDetails(title: "This Hub's identity",

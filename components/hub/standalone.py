@@ -4498,6 +4498,15 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             raise HTTPException(404, "unknown model download")
         return run
 
+    @app.post("/api/hub/model-downloads/clear")
+    def clear_model_downloads(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Remove finished/failed/cancelled download or import runs from history."""
+        from . import model_downloads
+        run_id = (body or {}).get("run_id") if isinstance(body, dict) else None
+        if run_id is not None and not isinstance(run_id, str):
+            raise HTTPException(400, "run_id must be a string")
+        return {"ok": True, **model_downloads.clear_finished_runs(run_id=run_id)}
+
     _MODEL_REFUSAL_CODES = {404: "UNKNOWN_PACKAGE", 507: "NOT_ENOUGH_DISK"}
 
     @app.post("/api/hub/fleet/nodes/{node_id}/model-packages/{package_id}/download")
@@ -5716,6 +5725,28 @@ def create_app(*, start_background: bool = True) -> FastAPI:
             return broker.retry_failed_item(batch_id, item_index)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/hub/jobs/clear")
+    def clear_jobs_history(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Clear terminal job batches (done, error, cancelled) without touching active or uncertain work."""
+        payload = body if isinstance(body, dict) else {}
+        modality = payload.get("modality")
+        batch_id = payload.get("batch_id")
+        if modality is not None and not isinstance(modality, str):
+            raise HTTPException(400, "modality must be a string")
+        if batch_id is not None and not isinstance(batch_id, str):
+            raise HTTPException(400, "batch_id must be a string")
+        broker_result = broker.clear_finished_batches(modality=modality, batch_id=batch_id)
+        if modality in (None, "transcription", "subtitle"):
+            sub_result = transcription_jobs.clear_finished_batches(batch_id=batch_id)
+        else:
+            sub_result = {"cleared": 0, "reclaimed_bytes": 0, "batch_ids": []}
+        return {
+            "ok": True,
+            "cleared": broker_result["cleared"] + sub_result["cleared"],
+            "batch_ids": [*broker_result["batch_ids"], *sub_result["batch_ids"]],
+            "reclaimed_bytes": sub_result["reclaimed_bytes"],
+        }
 
     async def open_worker_artifact(worker: dict[str, Any], artifact_path: str):
         from .backend.peers import studio_request

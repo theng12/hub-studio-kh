@@ -1486,6 +1486,24 @@ def clear_terminal() -> dict:
     return {"cleared": cleared, "reclaimed_bytes": reclaimed}
 
 
+def clear_finished_batches(batch_id: str | None = None) -> dict:
+    """Clear finished or failed transcription batches, optionally scoped to one batch_id."""
+    cleared = reclaimed = 0
+    batch_ids: list[str] = []
+    for batch in _load_rows():
+        if batch_id is not None and batch["id"] != batch_id:
+            continue
+        if any(item["state"] not in TERMINAL_STATES for item in batch["items"]):
+            continue
+        size = _remove_terminal_batch(batch)
+        if size is None:
+            continue
+        reclaimed += size
+        cleared += 1
+        batch_ids.append(batch["id"])
+    return {"cleared": cleared, "reclaimed_bytes": reclaimed, "batch_ids": batch_ids}
+
+
 async def _cleanup_loop() -> None:
     while True:
         # Fleet policy controls both age and capacity cleanup. Importing here
