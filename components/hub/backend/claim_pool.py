@@ -38,7 +38,7 @@ SETTINGS_PATH = Path(
 )
 #: The Gateway this Mac claims from. The controller sets it; a node receives it beside its
 #: claim token, so the Gateway's address is configured once.
-DEFAULT_GATEWAY_URL = "http://127.0.0.1:1301"
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:8787"
 DEFAULT_LEASE_SECONDS = 120.0
 DEFAULT_POLL_SECONDS = 5.0
 #: A node's own claim token and the Gateway it belongs to, held `0600` and never published.
@@ -90,9 +90,27 @@ def enabled() -> bool:
     return _settings().get("enabled") is True
 
 
+def _endpoint_gateway_url() -> str:
+    try:
+        parsed = json.loads((Path.home() / ".kh" / "gateway-endpoint.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if isinstance(parsed, dict):
+        value = parsed.get("url")
+        if isinstance(value, str):
+            return value.strip()
+    return ""
+
+
 def gateway_url() -> str:
-    value = os.environ.get("STUDIOHUB_GATEWAY_URL") or _settings().get("gateway_url")
-    return str(value or DEFAULT_GATEWAY_URL).strip().rstrip("/")
+    for candidate in (
+        os.environ.get("STUDIOHUB_GATEWAY_URL"),
+        _settings().get("gateway_url"),
+        _endpoint_gateway_url(),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip().rstrip("/")
+    return DEFAULT_GATEWAY_URL
 
 
 def lease_seconds() -> float:
@@ -129,8 +147,15 @@ def public_settings() -> dict[str, Any]:
 
 def write_settings(payload: dict[str, Any]) -> dict[str, Any]:
     """Write the owner's switch. Only the four knobs this file defines are kept."""
-    value = {key: payload[key] for key in
-             ("enabled", "gateway_url", "lease_seconds", "poll_seconds") if key in payload}
+    value = _settings()
+    for key in ("enabled", "gateway_url", "lease_seconds", "poll_seconds"):
+        if key not in payload:
+            continue
+        raw = payload[key]
+        if key == "gateway_url" and (raw is None or (isinstance(raw, str) and not raw.strip())):
+            value.pop(key, None)
+        elif raw is not None:
+            value[key] = raw.strip() if isinstance(raw, str) else raw
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(SETTINGS_PATH, 0o600)
@@ -267,6 +292,39 @@ def controller_client() -> Client:
     return Client(gateway_url(), str(peers.current_fleet_token() or ""))
 
 
+def clear_node_grant() -> bool:
+    """Remove this Mac's locally held node claim token file, if present."""
+    try:
+        NODE_GRANT_FILE.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def request_local_node_token() -> dict[str, Any]:
+    """Ask this node's controller for a fresh pool claim token and store it `0600`."""
+    membership = fleet_nodes.membership()
+    if not membership.get("member"):
+        raise Refused(409, "NOT_A_NODE", "only a joined node Mac holds a node claim token")
+    controller_url = str(membership.get("controller_url") or "").rstrip("/")
+    credential = fleet_nodes.node_credential()
+    if not controller_url or not credential:
+        raise Refused(409, "CONTROLLER_UNAVAILABLE", "this node has no controller credential yet")
+    try:
+        response = httpx.post(controller_url + "/api/hub/fleet/claim-token",
+                              headers={"X-Hub-Token": credential}, timeout=_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise Refused(502, "CONTROLLER_UNREACHABLE",
+                      f"could not reach the controller for a claim token: {exc}") from exc
+    payload = _answer(response) or {}
+    token = str(payload.get("node_token") or "")
+    base = str(payload.get("gateway_url") or gateway_url()).rstrip("/")
+    if not token:
+        raise Refused(502, "TOKEN_MISSING", "controller did not return a node claim token")
+    _write_grant(token, base)
+    return public_settings()
+
+
 def _ensure_node_grant(membership: dict[str, Any]) -> dict[str, Any] | None:
     """Ask this Mac's controller for a claim token, once, and keep it `0600`.
 
@@ -318,15 +376,31 @@ def claimant(*, ensure: bool = True) -> tuple[Client, str, str | None] | None:
 # -- running a claimed job --------------------------------------------------
 #: Gateway modality -> this Hub's own. Voice work is submitted as `tts` there.
 _MODALITY = {"tts": "voice"}
+_REFERENCE_IMAGE_KEYS = ("reference_images", "image_assets", "input_images")
+
+
+def _has_reference_images(job: dict[str, Any]) -> bool:
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+    for container in (job, params):
+        for key in _REFERENCE_IMAGE_KEYS:
+            value = container.get(key)
+            if value:
+                return True
+    return False
 
 
 def _envelope(job: dict[str, Any]) -> dict[str, Any]:
     """The batch this Hub would have received had the Gateway pushed the same job.
 
-    `shortcut: plain JSON items only — the Gateway's reference-image upload path is not
-    reproduced here, so a claimed job that needs uploaded reference files is refused by the
-    broker rather than run with them missing; upgrade when a pool job needs one.`
+    Plain JSON items only — the Gateway's reference-image upload path is not supported in
+    the claim pool, so a claimed job requiring uploaded reference images is refused cleanly.
     """
+    if _has_reference_images(job):
+        raise Refused(
+            422,
+            "REFERENCE_IMAGES_UNSUPPORTED_IN_POOL",
+            "Claim pool jobs currently do not support uploaded reference images.",
+        )
     params = job.get("params") if isinstance(job.get("params"), dict) else {}
     item: dict[str, Any] = {"params": {k: v for k, v in params.items()
                                        if k not in ("prompt", "text", "seed")}}
@@ -358,7 +432,12 @@ def run_job_here(job: dict[str, Any], lost: threading.Event) -> dict[str, Any]:
     """
     from . import broker, ledger
 
-    submitted = broker.submit_batch(_envelope(job))
+    try:
+        envelope = _envelope(job)
+    except Refused as exc:
+        return {"state": "failed", "error": {
+            "code": exc.code, "detail": exc.detail, "retryable": False}}
+    submitted = broker.submit_batch(envelope)
     if submitted.get("error"):
         return {"state": "failed", "error": {
             "code": str(submitted.get("code") or "SUBMIT_REFUSED"),

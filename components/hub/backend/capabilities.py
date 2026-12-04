@@ -476,6 +476,10 @@ def _model_capability(model: dict, studio: dict, worker: dict,
         and qualified_revision_match is not False
         and execution_ready is not False
     )
+    fits_ram = bool(
+        reported_memory_eligible is not False
+        and memory_capacity_eligible is not False
+    )
     capacity_eligible = _capacity_eligible(
         model,
         online=worker["online"],
@@ -608,6 +612,7 @@ def _model_capability(model: dict, studio: dict, worker: dict,
             "supported": True,
             "approved_for_genstudio": True,
             "installed": installed,
+            "fits_ram": fits_ram,
             "runtime_compatible": runtime_compatible,
             # Raw worker evidence, unchanged: None means the studio did not
             # report the fact rather than a defaulted True/False.
@@ -657,6 +662,7 @@ def _model_supply(workers: list[dict]) -> list[dict]:
                 "busy": busy,
                 "quarantined": worker["machine_quarantined"],
                 "installed": availability.get("installed"),
+                "fits_ram": bool(availability.get("fits_ram")),
                 "availability_reason": availability.get("reason"),
                 "available_slots": int(bool(availability.get("available_now"))),
                 "capacity_eligible": bool(
@@ -672,6 +678,11 @@ def _model_supply(workers: list[dict]) -> list[dict]:
         row["installed_machine_count"] = len({
             machine["physical_machine_id"] for machine in machines
             if machine["installed"] is True
+        })
+        row["installed_count"] = row["installed_machine_count"]
+        row["fits_not_installed_count"] = len({
+            machine["physical_machine_id"] for machine in machines
+            if machine["fits_ram"] is True and machine["installed"] is not True
         })
         row["online_machine_count"] = len({
             machine["physical_machine_id"] for machine in machines

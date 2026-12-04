@@ -34,7 +34,7 @@ log = logging.getLogger("studiohub.startup")
 
 #: What a caller may ask for. ``start_services`` is answered here (nothing to do while this process
 #: runs) or becomes a restart when a Studio is down; ``restart_services`` is always the app's work.
-ACTIONS = ("set_start_services_on_launch", "set_open_at_login", "start_services", "restart_services")
+ACTIONS = ("set_start_services_on_launch", "set_open_at_login", "start_services", "restart_services", "stop_services")
 _BOOL_ACTIONS = ("set_start_services_on_launch", "set_open_at_login")
 
 #: The app polls about every ten seconds. A snapshot older than this means the app is not
@@ -141,9 +141,9 @@ def sync(report: dict[str, Any], *, role: str | None = None, now: float | None =
             elif not request.get("delivered"):
                 request["delivered"] = True
                 delivered.append({key: request[key] for key in ("id", "action", "value")})
-                if request["action"] == "restart_services":
-                    # The app restarts this process, so no outcome can come back through it. The
-                    # handover is the answer.
+                if request["action"] in ("restart_services", "stop_services"):
+                    # The app restarts or stops this process, so no outcome can come back through it.
+                    # The handover is the answer.
                     _outcomes[request["id"]] = {"ok": True, "detail": "handed to the app", "at": moment}
                     event = _events.get(request["id"])
                     if event:
@@ -271,18 +271,27 @@ async def request(action: str, value: object = None, *, force: bool = False, act
             return {"ok": True, "state": "already_running", "action": action,
                     "services_running": {"up": len(states), "total": len(states)}}
         effective = "restart_services"  # a Studio is down: the app restarts the services
-    if effective == "restart_services":
+    if action == "stop_services":
+        states = studios or {}
+        if states and all(status != "up" for status in states.values()):
+            _audit("noop", {"action": action, "by": who, "actor": actor,
+                            "detail": "services already stopped"})
+            return {"ok": True, "state": "already_stopped", "action": action,
+                    "services_running": {"up": 0, "total": len(states)}}
+    if effective in ("restart_services", "stop_services"):
+        verb = "stop" if effective == "stop_services" else "restart"
+        gerund = "stopping" if effective == "stop_services" else "restarting"
         if not have_app:
             raise StartupRefused(409, "APP_NOT_REPORTING",
-                                 "the Studio Hub app on this Mac is not reporting, so it cannot be asked "
-                                 "to restart the services")
+                                 f"the Studio Hub app on this Mac is not reporting, so it cannot be asked "
+                                 f"to {verb} the services")
         busy = active_work()
         if (busy["running"] or busy["queued"]) and not force:
             _audit("refused", {"action": action, "by": who, "actor": actor, "code": "WORK_IN_PROGRESS",
                                "work": busy})
             raise StartupRefused(
                 409, "WORK_IN_PROGRESS",
-                f"{busy['running']} job(s) running and {busy['queued']} waiting on this Mac; restarting "
+                f"{busy['running']} job(s) running and {busy['queued']} waiting on this Mac; {gerund} "
                 "would interrupt them. Retry when it is idle, or send force: true.", work=busy)
     with _lock:
         request_id = _next_id()
@@ -299,7 +308,7 @@ async def request(action: str, value: object = None, *, force: bool = False, act
     if not outcome["ok"]:
         return {"ok": False, "state": "failed", "id": request_id, "action": action,
                 "detail": outcome.get("detail") or "the app could not apply it"}
-    return {"ok": True, "state": "handed_to_app" if effective == "restart_services" else "applied",
+    return {"ok": True, "state": "handed_to_app" if effective in ("restart_services", "stop_services") else "applied",
             "id": request_id, "action": action, "detail": outcome.get("detail")}
 
 

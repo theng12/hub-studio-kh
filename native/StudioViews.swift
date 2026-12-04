@@ -1215,6 +1215,125 @@ private struct LiteModeSettings: View {
     }
 }
 
+/// Gateway Claim Pool settings (`GET/PUT /api/hub/fleet/claim-pool`, `POST/DELETE /api/hub/fleet/claim-token`).
+private struct ClaimPoolSettings: View {
+    @ObservedObject var workspace: NativeWorkspaceStore
+    let connected: Bool
+
+    @State private var draftEnabled = false
+    @State private var draftGatewayURL = ""
+    @State private var baseEnabled: Bool?
+    @State private var baseGatewayURL: String?
+
+    private var editedGatewayURL: String {
+        draftGatewayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var dirty: Bool {
+        guard let baseEnabled, let baseGatewayURL else { return false }
+        return draftEnabled != baseEnabled || editedGatewayURL != baseGatewayURL
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: HubSpace.m) { content }
+            .onAppear { adopt(workspace.claimPool) }
+            .onChange(of: workspace.claimPool) { _, saved in adopt(saved) }
+            .task(id: connected) {
+                guard connected else { return }
+                await workspace.refreshClaimPool()
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let current = workspace.claimPool {
+            Toggle("Enable Claim Pool", isOn: $draftEnabled)
+                .toggleStyle(.checkbox)
+                .font(HubType.rowTitle)
+            Text("When enabled, this Mac pulls queued fleet work from the Gateway instead of waiting only for pushed requests.")
+                .font(HubType.secondary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ValueRow("Claimant", value: claimantLabel(for: current))
+            ValueRow("Node Claim Token", value: tokenLabel(for: current))
+            VStack(alignment: .leading, spacing: HubSpace.xs) {
+                Text("Gateway URL")
+                TextField("http://127.0.0.1:8787", text: $draftGatewayURL)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 320)
+                    .accessibilityLabel("Claim Pool Gateway URL")
+            }
+            HStack(spacing: HubSpace.s) {
+                Button("Save") {
+                    let wantedEnabled = draftEnabled
+                    let wantedURL = editedGatewayURL
+                    Task {
+                        if await workspace.saveClaimPool(enabled: wantedEnabled, gatewayURL: wantedURL) {
+                            adopt(workspace.claimPool, force: true)
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!connected || !dirty || workspace.savingClaimPool)
+                if dirty {
+                    Button("Revert") { adopt(workspace.claimPool, force: true) }
+                        .disabled(workspace.savingClaimPool)
+                }
+                if current.claimant != "controller" {
+                    Button(current.nodeToken ? "Refresh Token" : "Request Token") {
+                        Task { _ = await workspace.refreshClaimToken() }
+                    }
+                    .disabled(!connected || workspace.savingClaimPool)
+                }
+                if current.nodeToken {
+                    Button("Clear Token") {
+                        Task { _ = await workspace.clearClaimToken() }
+                    }
+                    .disabled(!connected || workspace.savingClaimPool)
+                }
+                if workspace.savingClaimPool {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            if let note = workspace.claimPoolNote {
+                Text(note)
+                    .font(HubType.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(connected ? (workspace.claimPoolNote ?? "Reading Claim Pool settings…")
+                 : "Start local services to read and change Claim Pool settings.")
+                .font(HubType.secondary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func claimantLabel(for current: NativeClaimPoolSettings) -> String {
+        switch current.claimant {
+        case "controller": return "Controller (Fleet token)"
+        case "node": return "Node (Claim token)"
+        default: return current.enabled ? "Waiting for credential" : "Off"
+        }
+    }
+
+    private func tokenLabel(for current: NativeClaimPoolSettings) -> String {
+        if current.nodeToken { return "Valid token held" }
+        if current.claimant == "controller" { return "Not required on controller" }
+        return "No token held"
+    }
+
+    private func adopt(_ saved: NativeClaimPoolSettings?, force: Bool = false) {
+        guard let saved else { return }
+        if force || baseEnabled == nil || !dirty {
+            draftEnabled = saved.enabled
+            draftGatewayURL = saved.gatewayUrl
+        }
+        baseEnabled = saved.enabled
+        baseGatewayURL = saved.gatewayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 /// Which history an uncertain job belongs to, so one confirmation can act on all three rows.
 private enum DiscardKind { case image, audio, music, video }
 
@@ -7254,6 +7373,9 @@ struct StudioContent: View {
             }
             HubSection("Lite Mode") {
                 LiteModeSettings(workspace: workspace, connected: connected)
+            }
+            HubSection("Claim Pool") {
+                ClaimPoolSettings(workspace: workspace, connected: connected)
             }
             HubSection("Appearance") {
                 HubSegmentedControl(

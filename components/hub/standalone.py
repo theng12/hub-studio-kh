@@ -3197,19 +3197,33 @@ def create_app(*, start_background: bool = True) -> FastAPI:
 
     @app.post("/api/hub/fleet/claim-token")
     def mint_claim_token(request: Request) -> dict[str, Any]:
-        """A node asks its controller for its own pool token; the controller mints it on the
-        Gateway and the token is handed back once, for this Mac to keep `0600`."""
+        """A node asks its controller for its own pool token, or this Mac's owner requests its own."""
         from .backend import auth as hub_auth
         actor = hub_auth._fleet_actor(request)
-        node_id = str(actor.get("node_id") or "") if actor.get("kind") == "node" else ""
-        if not node_id:
+        kind = str(actor.get("kind") or "")
+        if kind == "node":
+            node_id = str(actor.get("node_id") or "")
+            if not node_id:
+                raise HTTPException(403, "a node's own credential asks for its own claim token")
+            try:
+                minted = claim_pool.mint_node_token(node_id)
+            except claim_pool.Refused as exc:
+                raise HTTPException(exc.status or 503,
+                                    {"code": exc.code, "detail": exc.detail}) from exc
+            return {**minted, "gateway_url": claim_pool.gateway_url()}
+        if kind not in ("", "hub"):
             raise HTTPException(403, "a node's own credential asks for its own claim token")
         try:
-            minted = claim_pool.mint_node_token(node_id)
+            return claim_pool.request_local_node_token()
         except claim_pool.Refused as exc:
             raise HTTPException(exc.status or 503,
                                 {"code": exc.code, "detail": exc.detail}) from exc
-        return {**minted, "gateway_url": claim_pool.gateway_url()}
+
+    @app.delete("/api/hub/fleet/claim-token")
+    def clear_local_claim_token() -> dict[str, Any]:
+        """Clear this Mac's locally held node claim token."""
+        claim_pool.clear_node_grant()
+        return claim_pool.public_settings()
 
     @app.delete("/api/hub/fleet/claim-token/{node_id}")
     def revoke_claim_token(node_id: str) -> dict[str, Any]:
@@ -3785,6 +3799,110 @@ def create_app(*, start_background: bool = True) -> FastAPI:
         left = broker.unsettled_sends()
         return {"safe": not left, "unsettled": left, "dispatch_paused_s": 0,
                 "in_flight": broker.in_flight()}
+
+    @app.post("/api/hub/service/startup-services/stop")
+    async def stop_startup_services(request: Request) -> JSONResponse:
+        """Stop the local services on this Mac (owner lifecycle route)."""
+        from .backend import auth as hub_auth
+        kind = str(hub_auth._fleet_actor(request).get("kind") or "hub")
+        if kind == "node":
+            raise HTTPException(403, "a node's own credential cannot stop another Mac's services")
+        raw = await request.body()
+        body: dict[str, Any] = {}
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                raise HTTPException(400, "request body must be valid JSON") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(400, "request body must be a JSON object")
+            body = parsed
+        return await _startup_request({**body, "action": "stop_services"}, request, actor=kind)
+
+    @app.post("/api/hub/model-presets/apply")
+    def apply_model_preset(body: dict[str, Any]) -> Any:
+        """Save this Mac's chosen preset and queue downloads for its missing eligible models."""
+        from components import model_packages, model_presets
+        from . import model_downloads
+        from .backend import kit_drives
+        import psutil
+
+        if not isinstance(body, dict):
+            raise HTTPException(400, "request body must be a JSON object")
+        preset_id = str(body.get("preset_id") or "").strip()
+        if not preset_id:
+            raise HTTPException(400, "preset_id is required")
+        try:
+            preset = model_presets.by_id(preset_id)
+            saved = standalone_config.set_preset_choice(preset_id)
+        except model_presets.PresetError as exc:
+            return JSONResponse({"ok": False, "code": "UNKNOWN_PRESET", "detail": str(exc)},
+                                status_code=409)
+        try:
+            catalog = _model_catalog()
+            library = _model_library()
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        sources = body.get("sources")
+        if sources is not None and not isinstance(sources, dict):
+            raise HTTPException(400, "sources must be a map of model paths to HTTPS mirrors")
+        peer_only = body.get("peer_only", False)
+        if not isinstance(peer_only, bool):
+            raise HTTPException(400, "peer_only must be true or false")
+        drive_name = str(body.get("from_drive") or "").strip()
+        try:
+            drive = kit_drives.resolve(drive_name) if drive_name else None
+        except kit_drives.DriveRefused as exc:
+            return JSONResponse(status_code=409, content={"code": exc.code, "detail": exc.detail})
+        memory_gb = round(psutil.virtual_memory().total / (1024 ** 3))
+        packages = model_presets.install_set(preset, catalog)
+        started: list[dict[str, Any]] = []
+        already_installed: list[str] = []
+        refused: list[dict[str, str]] = []
+        for package_id in packages:
+            manifest = catalog.get(package_id)
+            if not isinstance(manifest, dict) or manifest.get(_MANIFEST_ERROR):
+                refused.append({"package_id": package_id, "reason": "missing or invalid manifest"})
+                continue
+            reason = model_presets.refusal(package_id, manifest, memory_gb)
+            if reason:
+                refused.append({"package_id": package_id, "reason": reason})
+                continue
+            receipt = model_packages.preflight(manifest, library, catalog=catalog)
+            if receipt.get("state") == "verified":
+                already_installed.append(package_id)
+                continue
+            drive_library = (
+                kit_drives.drive_library(drive)
+                if drive is not None and kit_drives.has_package(drive, manifest)
+                else None
+            )
+            try:
+                run = model_downloads.start(
+                    package_id=package_id, manifest=manifest, catalog=catalog,
+                    library=library, sources=sources,
+                    peer=None if drive_library else _peer_source(
+                        body.get("source"), manifest, peer_only),
+                    peer_only=peer_only, drive=drive_library)
+                started.append(run)
+            except model_downloads.InsufficientDiskSpace as exc:
+                raise HTTPException(507, str(exc)) from exc
+            except (OSError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+        startup_control.audit("model_presets_apply", {
+            "preset_id": saved,
+            "started": len(started),
+            "already_installed": len(already_installed),
+            "refused": len(refused),
+        })
+        return {
+            "ok": True,
+            "preset_id": saved,
+            "packages": packages,
+            "started": started,
+            "already_installed": already_installed,
+            "refused": refused,
+        }
 
     @app.get("/api/hub/startup")
     def startup_state() -> dict[str, Any]:

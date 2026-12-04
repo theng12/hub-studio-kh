@@ -684,103 +684,47 @@ def forget_machine(machine: str) -> None:
 
 
 async def control_remote(client: httpx.AsyncClient, studio: dict, action: str) -> dict:
-    """Proxy a start/stop to the studio's own machine's Hub, which runs pterm
-    locally there. The peer addresses the studio by its local id = modality."""
-    url = _peer_url(studio)
-    token = _peer_token(studio)
-    if not token:
-        return {"ok": False, "error": "no fleet token set — set one on this Hub "
-                "and the same on the remote Hub to control remote studios"}
-    headers = {"X-Hub-Token": token}
-    local_id = studio.get("modality")
-    try:
-        r = await client.post(f"{url}/api/hub/studios/{local_id}/{action}",
-                              headers=headers, timeout=10.0)
-        if r.status_code == 401:
-            return {"ok": False, "error": "remote Hub rejected the fleet token "
-                    "(set the SAME fleet token on that machine's Hub)"}
-        if r.status_code == 404:
-            return {"ok": False, "error": f"remote Hub has no '{local_id}' studio "
-                    "(is a Studio Hub running on that machine?)"}
-        return {"ok": r.status_code < 400, "status": r.status_code,
-                "remote": r.json() if r.headers.get("content-type", "").startswith("application/json") else None}
-    except httpx.HTTPError as e:
-        return {"ok": False, "error": f"can't reach the Hub on {studio['host']} "
-                f"— run Studio Hub on that Mac ({e})"}
+    """Legacy per-studio remote control route is retired in standalone Hub.
+
+    Neither ``standalone.py`` nor ``auth.FLEET_ALLOWED`` serves per-studio start/stop
+    routes anymore; node startup actions use ``/api/hub/fleet/nodes/{node_id}/startup``.
+    """
+    _ = client, studio, action
+    return {
+        "ok": False,
+        "code": "LEGACY_ROUTE_REMOVED",
+        "error": "Remote per-studio control is no longer served; use node startup control instead.",
+    }
 
 
 async def startup_services_status(
     registry: list[dict], client: httpx.AsyncClient,
 ) -> dict[str, dict]:
-    """Read each machine's local startup-service audit through its peer Hub."""
+    """Legacy startup-services status route is retired in standalone Hub."""
+    _ = client
     machines = _remote_machines(registry)
-
-    async def one(machine: str, studios: list[dict]) -> tuple[str, dict]:
-        studio = studios[0]
-        token = _peer_token(studio)
-        headers = {"X-Hub-Token": token} if token else {}
-        try:
-            response = await client.get(
-                f"{_peer_url(studio)}/api/hub/startup-services?local_only=true",
-                headers=headers, timeout=PEER_TIMEOUT_S,
-            )
-            if response.status_code in {401, 403}:
-                return machine, {
-                    "machine": machine, "reachable": True, "supported": False,
-                    "services": [], "detail": "Peer rejected the fleet credential",
-                }
-            if response.status_code == 404:
-                return machine, {
-                    "machine": machine, "reachable": True, "supported": False,
-                    "services": [], "detail": "Update this machine's Studio Hub to add startup control",
-                }
-            if response.status_code >= 400:
-                return machine, {
-                    "machine": machine, "reachable": True, "supported": False,
-                    "services": [], "detail": f"Peer returned HTTP {response.status_code}",
-                }
-            payload = response.json()
-            return machine, {
-                **payload, "machine": machine, "reachable": True,
-                "supported": payload.get("supported", True),
-            }
-        except (httpx.HTTPError, ValueError) as exc:
-            return machine, {
-                "machine": machine, "reachable": False, "supported": False,
-                "services": [],
-                "detail": (str(exc).strip() or type(exc).__name__)[:180],
-            }
-
-    rows = await asyncio.gather(*(one(machine, studios)
-                                  for machine, studios in machines.items()))
-    return dict(rows)
+    return {
+        machine: {
+            "machine": machine,
+            "reachable": False,
+            "supported": False,
+            "services": [],
+            "detail": "Legacy startup-services status route is not served in standalone Hub",
+        }
+        for machine in machines
+    }
 
 
 async def install_remote_startup_service(
     client: httpx.AsyncClient, studio: dict, modality: str,
 ) -> dict:
-    """Ask one peer Hub to install one sibling's service on its own Mac."""
-    token = _peer_token(studio)
-    if not token:
-        return {"ok": False, "error": "no fleet token set"}
-    try:
-        response = await client.post(
-            f"{_peer_url(studio)}/api/hub/startup-services/local/{modality}/install",
-            headers={"X-Hub-Token": token}, timeout=260.0,
-        )
-        payload = (response.json()
-                   if response.headers.get("content-type", "").startswith("application/json")
-                   else {})
-        if response.status_code in {401, 403}:
-            return {"ok": False, "error": "remote Hub rejected the fleet credential"}
-        if response.status_code == 404:
-            return {"ok": False, "error": "update the remote Studio Hub before installing startup services"}
-        if response.status_code >= 400:
-            return {"ok": False, "error": str(payload.get("detail") or
-                                                f"remote Hub returned HTTP {response.status_code}")}
-        return payload
-    except httpx.HTTPError as exc:
-        return {"ok": False, "error": f"can't reach the remote Hub ({exc})"}
+    """Legacy startup-service install route is retired in standalone Hub."""
+    _ = client, studio, modality
+    return {
+        "ok": False,
+        "code": "LEGACY_ROUTE_REMOVED",
+        "error": "Legacy startup-service install route is not served in standalone Hub.",
+    }
 
 
 async def retire_remote_startup_service(

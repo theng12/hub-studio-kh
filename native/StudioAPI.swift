@@ -2431,6 +2431,40 @@ struct NativeFleetPoolMember: Decodable, Equatable {
     var isReachable: Bool { state == "reachable" }
 }
 
+/// This Mac's Gateway Claim Pool settings and node-token status (`GET/PUT /api/hub/fleet/claim-pool`).
+struct NativeClaimPoolSettings: Codable, Equatable {
+    var enabled: Bool
+    var gatewayUrl: String
+    var leaseSeconds: Double
+    var pollSeconds: Double
+    let claimant: String?
+    let nodeToken: Bool
+    let path: String?
+
+    init(
+        enabled: Bool = false,
+        gatewayUrl: String = "http://127.0.0.1:8787",
+        leaseSeconds: Double = 120,
+        pollSeconds: Double = 5,
+        claimant: String? = nil,
+        nodeToken: Bool = false,
+        path: String? = nil
+    ) {
+        self.enabled = enabled
+        self.gatewayUrl = gatewayUrl
+        self.leaseSeconds = leaseSeconds
+        self.pollSeconds = pollSeconds
+        self.claimant = claimant
+        self.nodeToken = nodeToken
+        self.path = path
+    }
+}
+
+private struct NativeClaimPoolUpdate: Encodable {
+    let enabled: Bool
+    let gatewayUrl: String
+}
+
 /// One row of `GET /api/hub/model-health`: a model's state on one machine.
 struct NativeModelHealthRow: Decodable, Equatable {
     let modelId: String
@@ -3958,6 +3992,12 @@ final class NativeWorkspaceStore: ObservableObject {
     @Published private(set) var workstation: NativeWorkstation?
     @Published private(set) var workstationNote: String?
     @Published private(set) var savingWorkstation = false
+    /// This Mac's Gateway Claim Pool settings, read when Settings shows.
+    @Published private(set) var claimPool: NativeClaimPoolSettings?
+    @Published private(set) var claimPoolNote: String?
+    @Published private(set) var savingClaimPool = false
+    private var lastHubDownloads: [NativeDownload] = []
+    private var lastVoiceDownloads: [NativeDownload] = []
     @Published private(set) var workPolicy: NativeWorkPolicy?
     @Published private(set) var workPolicyNote: String?
     @Published private(set) var savingWorkPolicy = false
@@ -4317,6 +4357,8 @@ final class NativeWorkspaceStore: ObservableObject {
         finishedJobCache.removeAll()
         hubDownloadLast.removeAll()
         finishedHubDownloads.removeAll()
+        lastHubDownloads.removeAll()
+        lastVoiceDownloads.removeAll()
         pollTask?.cancel()
         pollTask = nil
         cancelChatActivity()
@@ -4355,6 +4397,9 @@ final class NativeWorkspaceStore: ObservableObject {
         workstation = nil
         workstationNote = nil
         savingWorkstation = false
+        claimPool = nil
+        claimPoolNote = nil
+        savingClaimPool = false
         workPolicy = nil
         workPolicyNote = nil
         savingWorkPolicy = false
@@ -4628,60 +4673,71 @@ final class NativeWorkspaceStore: ObservableObject {
             // in the startup note instead of disappearing.
             var unplaceable: [String: Int] = [:]
             var finished: [String: NativeJob] = [:]
-            for batch in (jobsValue?.batches ?? []) {
-                // A modality this build cannot place, or one that maps to a Studio with no
-                // batch history, is named rather than skipped: the loop must not fetch a detail
-                // it has nowhere to show. Every Studio ships a batch history now, so this is
-                // reached only by a modality this build has never heard of.
-                guard let function = Self.function(forModality: batch.modality),
-                      function.hasBatchHistory else {
-                    unplaceable[batch.modality, default: 0] += 1
-                    continue
-                }
-                if let known = finishedJobCache[batch.id], known.state != "error" || batch.settled {
-                    finished[batch.id] = known
-                    Self.file(known, for: function, images: &images, musics: &musics,
-                              history: &history, subtitles: &subtitlesFromHub, chats: &chats,
-                              videos: &videos)
-                    continue
-                }
-                do {
-                    let detail: HubJobDetail = try await get(["api", "hub", "jobs", batch.id])
-                    guard connectionID == requestConnection, !Task.isCancelled else { return }
-                    let job = Self.mapHubJob(detail)
-                    // A failure used to be re-read every two seconds, for ever. It is remembered
-                    // too, but only on the Hub's positive word that nothing in the batch is waiting
-                    // or running: a retry makes it active again, and that is what sends it back
-                    // through here.
-                    if ["done", "cancelled"].contains(job.state) || (job.state == "error" && batch.settled) {
-                        finished[batch.id] = job
+            if let jobsValue {
+                for batch in jobsValue.batches {
+                    // A modality this build cannot place, or one that maps to a Studio with no
+                    // batch history, is named rather than skipped: the loop must not fetch a detail
+                    // it has nowhere to show. Every Studio ships a batch history now, so this is
+                    // reached only by a modality this build has never heard of.
+                    guard let function = Self.function(forModality: batch.modality),
+                          function.hasBatchHistory else {
+                        unplaceable[batch.modality, default: 0] += 1
+                        continue
                     }
-                    Self.file(job, for: function, images: &images, musics: &musics,
-                              history: &history, subtitles: &subtitlesFromHub, chats: &chats,
-                              videos: &videos)
-                } catch {
-                    // A batch whose detail will not load is one row, not the whole page: the listing
-                    // is a convenience over the Hub's history, and losing it should not read as the
-                    // Hub being down. A cancelled read is not a row that failed, so it stops the
-                    // refresh rather than being counted as unreadable.
-                    guard connectionID == requestConnection,
-                          !Task.isCancelled, !Self.isCancellation(error) else { return }
-                    unreadable += 1
+                    if let known = finishedJobCache[batch.id], known.state != "error" || batch.settled {
+                        finished[batch.id] = known
+                        Self.file(known, for: function, images: &images, musics: &musics,
+                                  history: &history, subtitles: &subtitlesFromHub, chats: &chats,
+                                  videos: &videos)
+                        continue
+                    }
+                    do {
+                        let detail: HubJobDetail = try await get(["api", "hub", "jobs", batch.id])
+                        guard connectionID == requestConnection, !Task.isCancelled else { return }
+                        let job = Self.mapHubJob(detail)
+                        // A failure used to be re-read every two seconds, for ever. It is remembered
+                        // too, but only on the Hub's positive word that nothing in the batch is waiting
+                        // or running: a retry makes it active again, and that is what sends it back
+                        // through here.
+                        if ["done", "cancelled"].contains(job.state) || (job.state == "error" && batch.settled) {
+                            finished[batch.id] = job
+                        }
+                        Self.file(job, for: function, images: &images, musics: &musics,
+                                  history: &history, subtitles: &subtitlesFromHub, chats: &chats,
+                                  videos: &videos)
+                    } catch {
+                        // A batch whose detail will not load is one row, not the whole page: the listing
+                        // is a convenience over the Hub's history, and losing it should not read as the
+                        // Hub being down. A cancelled read is not a row that failed, so it stops the
+                        // refresh rather than being counted as unreadable.
+                        guard connectionID == requestConnection,
+                              !Task.isCancelled, !Self.isCancellation(error) else { return }
+                        unreadable += 1
+                    }
                 }
+                var jobNotes: [String] = []
+                if unreadable > 0 {
+                    jobNotes.append("\(unreadable) finished job(s) could not be read; the rest are shown.")
+                }
+                if !unplaceable.isEmpty {
+                    let named = unplaceable.sorted { $0.key < $1.key }
+                        .map { "\($0.value) for \($0.key.isEmpty ? "a batch with no modality" : $0.key)" }
+                        .joined(separator: ", ")
+                    jobNotes.append("The Hub listed job(s) this build has no Studio history for: \(named). Add the modality to `function(forModality:)` in native/StudioAPI.swift.")
+                }
+                // Appended, not assigned: a degraded read and an unplaceable batch are different
+                // facts, and the second must not erase the first.
+                refreshNotes.append(contentsOf: jobNotes)
+                // Only what the Hub still lists is remembered; anything it forgets leaves with it.
+                finishedJobCache = finished
+                audioJobs = history.map(namingVoice).sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+                imageJobs = images.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+                musicJobs = musics.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+                videoJobs = videos.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+                chatJobs = chats.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+            } else {
+                refreshNotes.append("Could not refresh job list; showing last known jobs.")
             }
-            var jobNotes: [String] = []
-            if unreadable > 0 {
-                jobNotes.append("\(unreadable) finished job(s) could not be read; the rest are shown.")
-            }
-            if !unplaceable.isEmpty {
-                let named = unplaceable.sorted { $0.key < $1.key }
-                    .map { "\($0.value) for \($0.key.isEmpty ? "a batch with no modality" : $0.key)" }
-                    .joined(separator: ", ")
-                jobNotes.append("The Hub listed job(s) this build has no Studio history for: \(named). Add the modality to `function(forModality:)` in native/StudioAPI.swift.")
-            }
-            // Appended, not assigned: a degraded read and an unplaceable batch are different
-            // facts, and the second must not erase the first.
-            refreshNotes.append(contentsOf: jobNotes)
             // **A refresh with nothing to report clears the note the last one left.** It used to
             // assign only when there was something to say, so one failed read stayed on the banner
             // until somebody pressed Dismiss - hours after the read had answered again. That is the
@@ -4690,70 +4746,82 @@ final class NativeWorkspaceStore: ObservableObject {
             // composed into `refreshNotes` above, so a file set aside at startup stays on the
             // banner until it is dismissed; only what this refresh actually found decides.
             startupNote = refreshNotes.isEmpty ? nil : refreshNotes.joined(separator: " ")
-            // Only what the Hub still lists is remembered; anything it forgets leaves with it.
-            finishedJobCache = finished
-            audioJobs = history.map(namingVoice).sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            imageJobs = images.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            musicJobs = musics.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            videoJobs = videos.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            var subtitles: [NativeJob] = subtitlesFromHub
-            for batch in (subtitleValue?.batches ?? []) where !subtitles.contains(where: { $0.id == batch.id }) {
-                let batchState = batch.status ?? "unknown"
-                subtitles.append(NativeJob(
-                    id: batch.id,
-                    state: batchState,
-                    progress: batchState == "done" ? 1 : 0,
-                    text: batch.label ?? batch.episode ?? "",
-                    model: batch.model ?? "",
-                    createdAt: batch.createdAt,
-                    outputURL: nil,
-                    error: nil))
-            }
-            subtitleJobs = subtitles.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            chatJobs = chats.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
-            var hubTransfers: [NativeDownload] = []
-            var prunedRuns = false
-            // Adopt a running download this app did not start (2026-10-08: a fleet install at 39% read
-            // "No model downloads" and could not be cancelled). From here it is polled, listed and
-            // cancelled like the app's own.
-            for run in hubRunsValue?.runs ?? [] where ["running", "recovery_pending"].contains(run.state) && hubDownloadRuns[run.id] == nil {
-                hubDownloadRuns[run.id] = modelPackages.values.first { $0.packageId == run.packageId }?.modelId ?? run.packageId
-            }
-            for (runID, repo) in hubDownloadRuns.sorted(by: { $0.key < $1.key }) {
-                do {
-                    let run: HubModelDownload = try await get(["api", "hub", "model-downloads", runID])
-                    guard connectionID == requestConnection, !Task.isCancelled else { return }
-                    let download = Self.mapHubDownload(run, repo: repo)
-                    if ["done", "cancelled", "error", "interrupted"].contains(run.state) {
-                        // Finished: stop asking the Hub about it every two seconds and forget it
-                        // across launches. The row stays for this session (a failure keeps its
-                        // reason there); it is not polled again.
-                        hubDownloadRuns.removeValue(forKey: runID)
-                        hubDownloadLast.removeValue(forKey: runID)
-                        finishedHubDownloads[runID] = download
-                        prunedRuns = true
-                    } else {
-                        hubDownloadLast[runID] = download
-                        hubTransfers.append(download)
-                    }
-                } catch {
-                    guard connectionID == requestConnection,
-                          !Task.isCancelled, !Self.isCancellation(error) else { return }
-                    if Self.isUnknownRun(error) {
-                        // Only a 404 says the Hub has forgotten the run. Any other failure is one
-                        // missed read, and a still-running download keeps its last known row.
-                        hubDownloadRuns.removeValue(forKey: runID)
-                        hubDownloadLast.removeValue(forKey: runID)
-                        prunedRuns = true
-                    } else if let last = hubDownloadLast[runID] {
-                        hubTransfers.append(last)
+            if jobsValue != nil || subtitleValue != nil {
+                var subtitles: [NativeJob] = jobsValue != nil ? subtitlesFromHub : []
+                if let subtitleValue {
+                    for batch in subtitleValue.batches where !subtitles.contains(where: { $0.id == batch.id }) {
+                        let batchState = batch.status ?? "unknown"
+                        subtitles.append(NativeJob(
+                            id: batch.id,
+                            state: batchState,
+                            progress: batchState == "done" ? 1 : 0,
+                            text: batch.label ?? batch.episode ?? "",
+                            model: batch.model ?? "",
+                            createdAt: batch.createdAt,
+                            outputURL: nil,
+                            error: nil))
                     }
                 }
+                if jobsValue == nil || subtitleValue == nil {
+                    for existing in subtitleJobs where !subtitles.contains(where: { $0.id == existing.id }) {
+                        subtitles.append(existing)
+                    }
+                }
+                subtitleJobs = subtitles.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
             }
-            if prunedRuns { try? saveHubDownloadRuns() }
-            hubTransfers += finishedHubDownloads.values.sorted { $0.id < $1.id }
-            downloads = hubTransfers + (transfersValue?.jobs ?? []).map(Self.mapDownload)
-            tokenStatus = settingsValue?.value ?? NativeTokenStatus(isSet: false, masked: "")
+            if let hubRunsValue {
+                var hubTransfers: [NativeDownload] = []
+                var prunedRuns = false
+                // Adopt a running download this app did not start (2026-10-08: a fleet install at 39% read
+                // "No model downloads" and could not be cancelled). From here it is polled, listed and
+                // cancelled like the app's own.
+                for run in hubRunsValue.runs where ["running", "recovery_pending"].contains(run.state) && hubDownloadRuns[run.id] == nil {
+                    hubDownloadRuns[run.id] = modelPackages.values.first { $0.packageId == run.packageId }?.modelId ?? run.packageId
+                }
+                for (runID, repo) in hubDownloadRuns.sorted(by: { $0.key < $1.key }) {
+                    do {
+                        let run: HubModelDownload = try await get(["api", "hub", "model-downloads", runID])
+                        guard connectionID == requestConnection, !Task.isCancelled else { return }
+                        let download = Self.mapHubDownload(run, repo: repo)
+                        if ["done", "cancelled", "error", "interrupted"].contains(run.state) {
+                            // Finished: stop asking the Hub about it every two seconds and forget it
+                            // across launches. The row stays for this session (a failure keeps its
+                            // reason there); it is not polled again.
+                            hubDownloadRuns.removeValue(forKey: runID)
+                            hubDownloadLast.removeValue(forKey: runID)
+                            finishedHubDownloads[runID] = download
+                            prunedRuns = true
+                        } else {
+                            hubDownloadLast[runID] = download
+                            hubTransfers.append(download)
+                        }
+                    } catch {
+                        guard connectionID == requestConnection,
+                              !Task.isCancelled, !Self.isCancellation(error) else { return }
+                        if Self.isUnknownRun(error) {
+                            // Only a 404 says the Hub has forgotten the run. Any other failure is one
+                            // missed read, and a still-running download keeps its last known row.
+                            hubDownloadRuns.removeValue(forKey: runID)
+                            hubDownloadLast.removeValue(forKey: runID)
+                            prunedRuns = true
+                        } else if let last = hubDownloadLast[runID] {
+                            hubTransfers.append(last)
+                        }
+                    }
+                }
+                if prunedRuns { try? saveHubDownloadRuns() }
+                hubTransfers += finishedHubDownloads.values.sorted { $0.id < $1.id }
+                lastHubDownloads = hubTransfers
+            }
+            if let transfersValue {
+                lastVoiceDownloads = transfersValue.jobs.map(Self.mapDownload)
+            }
+            if hubRunsValue != nil || transfersValue != nil {
+                downloads = lastHubDownloads + lastVoiceDownloads
+            }
+            if let settingsValue {
+                tokenStatus = settingsValue.value
+            }
             let storage: HubStorageGroups? = try? await get(["studio", "voice", "api", "model-storage"])
             guard connectionID == requestConnection, !Task.isCancelled else { return }
             if let storage {
@@ -7291,6 +7359,87 @@ final class NativeWorkspaceStore: ObservableObject {
             return true
         } catch {
             if connectionID == requestConnection { workstationNote = Self.actionable(error, action: "Save Lite Mode settings") }
+            return false
+        }
+    }
+
+    /// Read this Mac's Gateway Claim Pool settings (`GET /api/hub/fleet/claim-pool`).
+    func refreshClaimPool() async {
+        guard let requestConnection = connectionID else { return }
+        do {
+            let answer: NativeClaimPoolSettings = try await get(["api", "hub", "fleet", "claim-pool"])
+            guard connectionID == requestConnection else { return }
+            claimPool = answer
+        } catch {
+            guard connectionID == requestConnection else { return }
+            claimPool = nil
+            claimPoolNote = Self.actionable(error, action: "Read Claim Pool settings")
+        }
+    }
+
+    /// Save Claim Pool on/off and Gateway URL (`PUT /api/hub/fleet/claim-pool`).
+    func saveClaimPool(enabled: Bool, gatewayURL: String) async -> Bool {
+        guard let requestConnection = connectionID else { return false }
+        savingClaimPool = true
+        claimPoolNote = nil
+        defer { if connectionID == requestConnection { savingClaimPool = false } }
+        do {
+            let trimmed = gatewayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let answer: NativeClaimPoolSettings = try await sendJSON(
+                ["api", "hub", "fleet", "claim-pool"], method: "PUT",
+                body: NativeClaimPoolUpdate(enabled: enabled, gatewayUrl: trimmed))
+            guard connectionID == requestConnection else { return false }
+            claimPool = answer
+            claimPoolNote = "Saved. Claim Pool applies on the next poll."
+            return true
+        } catch {
+            if connectionID == requestConnection {
+                claimPoolNote = Self.actionable(error, action: "Save Claim Pool settings")
+            }
+            return false
+        }
+    }
+
+    /// Ask this Mac's Hub to obtain or refresh its node claim token (`POST /api/hub/fleet/claim-token`).
+    func refreshClaimToken() async -> Bool {
+        guard let requestConnection = connectionID else { return false }
+        savingClaimPool = true
+        claimPoolNote = nil
+        defer { if connectionID == requestConnection { savingClaimPool = false } }
+        do {
+            let answer: NativeClaimPoolSettings = try await sendEmpty(
+                ["api", "hub", "fleet", "claim-token"], method: "POST")
+            guard connectionID == requestConnection else { return false }
+            claimPool = answer
+            claimPoolNote = answer.nodeToken
+                ? "Node claim token refreshed."
+                : "No node claim token held."
+            return true
+        } catch {
+            if connectionID == requestConnection {
+                claimPoolNote = Self.actionable(error, action: "Request node claim token")
+            }
+            return false
+        }
+    }
+
+    /// Clear this Mac's held node claim token (`DELETE /api/hub/fleet/claim-token`).
+    func clearClaimToken() async -> Bool {
+        guard let requestConnection = connectionID else { return false }
+        savingClaimPool = true
+        claimPoolNote = nil
+        defer { if connectionID == requestConnection { savingClaimPool = false } }
+        do {
+            let answer: NativeClaimPoolSettings = try await sendEmpty(
+                ["api", "hub", "fleet", "claim-token"], method: "DELETE")
+            guard connectionID == requestConnection else { return false }
+            claimPool = answer
+            claimPoolNote = "Node claim token cleared."
+            return true
+        } catch {
+            if connectionID == requestConnection {
+                claimPoolNote = Self.actionable(error, action: "Clear node claim token")
+            }
             return false
         }
     }
