@@ -2,6 +2,16 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
+## 0.6.266 — 2026-12-04
+
+- **More reliable connections, Claim Pool setup, and operator controls.** Hub Studio KH now preserves last-good jobs, downloads, and token state during partial refreshes, discovers Gateway Studio KH automatically (defaulting to port `8787` or `~/.kh/gateway-endpoint.json`), exposes native Claim Pool settings, and adds clean startup-service stop and model-preset apply routes.
+- **Clearer errors, shared voice metadata, and unified KH branding.** Download failures, clear-finished job controls, and legacy Voice UI copy are updated cleanly, and shared voice tag limits (`32` chars) match Gateway Studio KH so updated descriptions, gender, and tags synchronize smoothly across every node.
+
+### Technical notes
+- Connection & capability hardening (`11e1c191`): `fits_ram` / `installed_count` / `fits_not_installed_count` breakdowns, `POST /api/hub/service/startup-services/stop`, `POST /api/hub/model-presets/apply`, and explicit `REFERENCE_IMAGES_UNSUPPORTED_IN_POOL` errors.
+- Operator controls & UX (`893ed85e`, `8fed8d0a`): transcription/download clear & error handling, scrubbed Pinokio/`42000` legacy strings in Voice frontend, bounded `scripts/run_discovered_tests.py` test runner.
+- Shared voice parity (`49352e19`): `shared_voices.MAX_TAG_CHARS = 32` matching Gateway's `TAG_MAX_LENGTH`, with regression coverage across `POST /api/hub/shared-voices` create/upsert refreshes.
+
 ## 0.6.265 — 2026-12-02
 
 - **The Gateway can now tell which build each Mac is running, and say when one is on an old copy.** Every Mac reports its own version in the roster its controller publishes to the Gateway, and the controller reports its own the same way.
