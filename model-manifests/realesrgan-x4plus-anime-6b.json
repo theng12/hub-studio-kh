@@ -1,0 +1,68 @@
+{
+  "default": true,
+  "defaults": {
+    "arch": "rrdb_6b",
+    "fp16": true,
+    "media_types": [
+      "image",
+      "video"
+    ],
+    "num_block": 6,
+    "parameters_source": "xinntao/Real-ESRGAN v0.2.2.4 RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=6, num_grow_ch=32, scale=4)",
+    "presets": [
+      "1080p",
+      "1440p",
+      "4k"
+    ],
+    "scale": 4,
+    "tile_pad": 32,
+    "tile_size": 512
+  },
+  "display_name": "RealESRGAN x4plus Anime 6B",
+  "engine": "upscale-torch",
+  "files": [
+    {
+      "path": "model/RealESRGAN_x4plus_anime_6B.pth",
+      "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
+      "size": 17938799,
+      "source_path": "RealESRGAN_x4plus_anime_6B.pth",
+      "urls": [
+        "https://huggingface.co/ximso/RealESRGAN_x4plus_anime_6B/resolve/cc64fe8cc1e0c3a232d86f7cfbda6f67e5b865ec/RealESRGAN_x4plus_anime_6B.pth"
+      ]
+    }
+  ],
+  "license": {
+    "weights": "BSD-3-Clause"
+  },
+  "minimum_macos": "14.0",
+  "model_id": "ximso/RealESRGAN_x4plus_anime_6B",
+  "package_id": "realesrgan-x4plus-anime-6b",
+  "qualification": {
+    "memory_evidence": "4.5M parameters (~17.9 MB weights). 512x512 tiled MPS inference keeps peak RAM under 1.5 GB (~1.2-2.4s/frame on M2 Max).",
+    "minimum_unified_memory_gb": 8,
+    "reason": "Bounded-memory MPS tiled inference works cleanly on 8 GB and larger Macs; field-proven on 1376x768 stills and 12fps clips.",
+    "recommended_unified_memory_gb": 8,
+    "status": "unqualified"
+  },
+  "quantization": "float32",
+  "quantization_source": "upstream checkpoint weights are float32; worker runs fp16 autocast/half by default on Apple Silicon MPS",
+  "revision": "cc64fe8cc1e0c3a232d86f7cfbda6f67e5b865ec",
+  "schema_version": 1,
+  "source": {
+    "captured_at": "2026-12-05",
+    "layout": {
+      "model": {
+        "destination": "model",
+        "repo": "ximso/RealESRGAN_x4plus_anime_6B",
+        "revision": "cc64fe8cc1e0c3a232d86f7cfbda6f67e5b865ec"
+      }
+    },
+    "provider": "huggingface",
+    "sources": [
+      {
+        "repo": "ximso/RealESRGAN_x4plus_anime_6B",
+        "revision": "cc64fe8cc1e0c3a232d86f7cfbda6f67e5b865ec"
+      }
+    ]
+  }
+}

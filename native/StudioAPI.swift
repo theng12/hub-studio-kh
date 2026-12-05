@@ -713,6 +713,86 @@ struct NativeModelFact: Equatable, Identifiable {
     }
 }
 
+/// Clear, scannable Model Library categories (separating TTS vs Music/SFX vs Upscalers vs Vision vs Embeddings).
+enum ModelLibraryCategory: String, CaseIterable, Identifiable {
+    case image = "Image"
+    case video = "Video"
+    case upscale = "Upscale"
+    case tts = "Audio"
+    case music = "Music"
+    case transcription = "Transcription"
+    case chat = "Chat"
+    case vision = "Vision"
+    case embeddings = "Embeddings"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tts: return "TTS"
+        case .music: return "Music / SFX"
+        case .image: return "Image"
+        case .video: return "Video"
+        case .transcription: return "Transcription"
+        case .upscale: return "Upscalers"
+        case .chat: return "Chat"
+        case .vision: return "Vision"
+        case .embeddings: return "Embeddings"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .tts: return "waveform"
+        case .music: return "music.note"
+        case .image: return "photo"
+        case .video: return "film"
+        case .transcription: return "text.bubble"
+        case .upscale: return "sparkles.rectangle.stack"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .vision: return "eye"
+        case .embeddings: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    static func fromFunction(_ function: StudioFunction) -> ModelLibraryCategory {
+        switch function {
+        case .audio: return .tts
+        case .transcription: return .transcription
+        case .image: return .image
+        case .music: return .music
+        case .video: return .video
+        case .chat: return .chat
+        }
+    }
+
+    static func fromModality(_ modality: String) -> ModelLibraryCategory? {
+        switch modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "voice", "tts", "audio": return .tts
+        case "music", "sfx": return .music
+        case "image": return .image
+        case "video": return .video
+        case "transcription", "subtitle": return .transcription
+        case "upscale", "upscaler", "upscalers": return .upscale
+        case "chat", "llm", "text": return .chat
+        case "vision": return .vision
+        case "embeddings", "embedding": return .embeddings
+        default: return nil
+        }
+    }
+}
+
+/// One grouped category section of the Models tab.
+struct NativeModelLibrarySection: Identifiable, Equatable {
+    let category: ModelLibraryCategory
+    let models: [NativeModel]
+
+    var id: String { category.id }
+    var symbol: String { category.symbol }
+    var title: String { category.title }
+    var installedCount: Int { models.filter(\.cached).count }
+}
+
 /// One section of the Models tab: a Studio from the app's own Studio list, its symbol and name,
 /// and the models it offers. Nothing about which Studios exist is written down here.
 struct NativeModelSection: Identifiable, Equatable {
@@ -995,6 +1075,18 @@ struct NativeModel: Identifiable, Equatable {
     /// Nil when the row states none, and then no format is claimed: the extension of a file name is
     /// not the package's format, and "index, safetensors" is not a format at all.
     var weightFormat: String? = nil
+    /// Explicit Hub modality when outside the six main Create workspaces (e.g. `upscale`, `vision`, `embeddings`).
+    var libraryModality: String? = nil
+
+    var libraryCategory: ModelLibraryCategory {
+        if let raw = libraryModality, let mapped = ModelLibraryCategory.fromModality(raw) {
+            return mapped
+        }
+        if capabilities.contains("image-upscale") || capabilities.contains("video-upscale") {
+            return .upscale
+        }
+        return ModelLibraryCategory.fromFunction(function)
+    }
     /// Short marker for a picker, where a whole sentence will not fit.
     var pickerSuffix: String { blockReason == nil ? "" : "  —  not available here" }
     /// A cleaned short name for a chooser. The catalogue label carries a recommendation suffix and
@@ -5523,6 +5615,22 @@ final class NativeWorkspaceStore: ObservableObject {
             }
             guard query.isEmpty || !matching.isEmpty else { return nil }
             return NativeModelSection(function: function, models: matching)
+        }
+    }
+
+    /// Grouped Model Library sections separating TTS, Music/SFX, Image, Video, Transcription, Upscalers, Chat, Vision, Embeddings.
+    func modelLibrarySections(search: String, installedOnly: Bool) -> [NativeModelLibrarySection] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ModelLibraryCategory.allCases.compactMap { category in
+            let matching = models.filter { model in
+                model.libraryCategory == category
+                    && (!installedOnly || model.cached)
+                    && (query.isEmpty
+                        || model.label.localizedCaseInsensitiveContains(query)
+                        || model.repo.localizedCaseInsensitiveContains(query))
+            }
+            guard query.isEmpty || !matching.isEmpty else { return nil }
+            return NativeModelLibrarySection(category: category, models: matching)
         }
     }
 
@@ -10670,8 +10778,49 @@ final class NativeWorkspaceStore: ObservableObject {
                 freeFloorGB: catalogFloors[item.repo]?.value,
                 freeFloorSource: catalogFloors[item.repo]?.source)
         }
+        let auxiliaryModels = catalog.compactMap { item -> NativeModel? in
+            let mod = (item.hubModality ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let caps = Set(item.capabilities ?? [])
+            let resolvedMod: String
+            if mod == "upscale" || !caps.isDisjoint(with: ["image-upscale", "video-upscale"]) {
+                resolvedMod = "upscale"
+            } else if mod == "vision" || caps.contains("vision") {
+                resolvedMod = "vision"
+            } else if mod == "embeddings" || caps.contains("embeddings") {
+                resolvedMod = "embeddings"
+            } else {
+                return nil
+            }
+            let package = packages[item.repo]
+            let block = Self.blockReason(memoryWarning: item.memoryWarning,
+                                         memoryEligible: item.memoryEligible, package: package)
+            let cached = item.cache?.state == "cached"
+            let ready = item.runtimeReady == true && block == nil && cached
+            let categoryTitle = ModelLibraryCategory.fromModality(resolvedMod)?.title ?? resolvedMod.capitalized
+            let note = ready
+                ? "Ready for local \(categoryTitle.lowercased())."
+                : "Download or verify this model in Models to enable \(categoryTitle.lowercased())."
+            return NativeModel(
+                id: "\(resolvedMod):\(item.repo)", repo: item.repo, label: item.label,
+                family: item.family ?? categoryTitle,
+                function: resolvedMod == "embeddings" ? .chat : .image,
+                cached: cached, supported: package != nil, supportNote: note,
+                sizeGB: item.sizeGb, capabilities: item.capabilities ?? [], languages: [],
+                runtimeReady: ready, supportsWordTimestamps: false, speakers: [],
+                memoryWarning: item.memoryWarning, blockReason: block,
+                paused: package?.paused == true, pausedReason: package?.pausedReason,
+                pausedStudio: package?.pausedStudio,
+                laneContract: item.laneContract,
+                modelLimits: item.modelLimits,
+                minimumMemoryGB: catalogTiers[item.repo]?.value,
+                minimumMemorySource: catalogTiers[item.repo]?.source,
+                freeFloorGB: catalogFloors[item.repo]?.value,
+                freeFloorSource: catalogFloors[item.repo]?.source,
+                libraryModality: resolvedMod
+            )
+        }
         return audioModels + transcriptionModels + imageModels + chatModels + videoModels
-            + Self.musicModels(catalog, packages: packages)
+            + Self.musicModels(catalog, packages: packages) + auxiliaryModels
     }
 
     /// Whether a catalogue entry is a chat form, read from the entry's own published data.

@@ -77,11 +77,13 @@ PURPOSES: dict[str, str] = {
     "stable-audio-3-medium": "Generates music and sound from a description.",
     "yue2-3b-mlx": "Generates songs with vocals.",
     "bge-small-en-v1-5-bf16": "Turns text into vectors for the meaning check.",
+    "realesrgan-x4plus-anime-6b": "Upscales 2D illustrations and 12fps animation clips via Apple Silicon MPS.",
+    "realesrgan-x4plus": "Upscales photorealistic stills and video clips via Apple Silicon MPS.",
 }
 
 #: Job groups, in the order the screen lists them. Derived from the engine's modality, so a new
 #: model lands in a group without an edit; an engine whose modality is not here falls into "other".
-JOB_ORDER = ("image", "voice", "writing", "vision", "music", "transcription", "embeddings", "video", "other")
+JOB_ORDER = ("image", "voice", "writing", "vision", "upscale", "music", "transcription", "embeddings", "video", "other")
 
 #: Where a package's bytes can come from, in the owner's fixed order: SSD, then LAN, then internet.
 SOURCE_SSD = "ssd"
@@ -98,8 +100,8 @@ def library_bytes(manifest: dict) -> int:
 #: engine's modality comes from the Hub's own routing table (`standalone._ENGINE_ROUTE`), read here
 #: through one function, so adding an engine never needs an edit in this file.
 JOB_FOR_MODALITY = {"image": "image", "voice": "voice", "chat": "writing", "vision": "vision",
-                    "music": "music", "transcription": "transcription", "embeddings": "embeddings",
-                    "video": "video"}
+                    "upscale": "upscale", "music": "music", "transcription": "transcription",
+                    "embeddings": "embeddings", "video": "video"}
 
 
 def job_for(engine: str, modality_of) -> str:

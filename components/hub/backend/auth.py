@@ -496,10 +496,10 @@ def presented_owner_token(request: Request, hub_token: str) -> bool:
 # `video` was added with the lane it names (2026-09-26). Same reasoning as chat: once a Video
 # worker exists, a controller shown the video catalog must be able to read its health, its
 # memory policy and its activity, or the failure is a 403 against a model the fleet advertises.
-_FLEET_STUDIO = r"(?:voice|subtitle|image|transcription|music|chat|video|embeddings|vision)"
+_FLEET_STUDIO = r"(?:voice|subtitle|image|transcription|music|chat|video|embeddings|vision|upscale)"
 # Video remains readable for fleet routing, but its retired worker surface grants no writes.
 _FLEET_MEMORY_RELEASE_STUDIO = (
-    r"(?:voice|subtitle|image|transcription|music|chat|embeddings|vision)"
+    r"(?:voice|subtitle|image|transcription|music|chat|embeddings|vision|upscale)"
 )
 FLEET_ALLOWED = (
     ("GET", r"^/api/health$"),
@@ -578,6 +578,8 @@ FLEET_ALLOWED = (
     ("POST", r"^/studio/embeddings/v1/embeddings$"),
     # Vision's one work route (Story's scene analysis), short and synchronous like Embeddings'.
     ("POST", r"^/studio/vision/v1/vision/analyze$"),
+    # Neural Upscaler work route (RealESRGAN image/video MPS inference).
+    ("POST", r"^/studio/upscale/v1/upscale$"),
     ("DELETE", r"^/studio/chat/requests/[0-9a-f]{32}$"),
     ("POST", r"^/studio/(voice|subtitle|image|transcription)/api/transcribe$"),
     ("DELETE", r"^/studio/(voice|subtitle|image|transcription|music|video)/api/generate/[A-Za-z0-9_./-]*$"),
@@ -797,6 +799,8 @@ FLEET_ALLOWED = (
     # `POST /studio/vision/v1/vision/analyze` lets the fleet send, pinned to the Mac the Gateway
     # picked (the one that made the picture, owner rule 2026-10-11). Not in `NODE_ALLOWED`.
     ("POST", r"^/api/hub/fleet/nodes/[^/]+/vision/analyze$"),
+    # Neural Upscaler execution on a chosen Mac (local or joined controller node).
+    ("POST", r"^/api/hub/fleet/nodes/[^/]+/upscale$"),
     # **A Mac's Trash Folder from the Gateway (owner decision 4g, 2026-10-16, Studio Hub 0.6.182).** List
     # it, move items to macOS Trash, or delete them permanently - only `<trash>/<date>/<name>` entries,
     # and a permanent delete only with `confirm` and the count and bytes re-measured here (409 otherwise).

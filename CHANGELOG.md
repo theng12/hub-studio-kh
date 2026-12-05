@@ -2,6 +2,15 @@
 
 Plain-language changes appear first in each release and feed the app’s What’s New. Engineering details follow under Technical notes.
 
+## 0.6.267 — 2026-12-05
+
+- **Local Apple Silicon Neural Upscalers (`RealESRGAN_x4plus_anime_6B` & `RealESRGAN_x4plus`).** Adds on-device MPS upscaling for still images and video clips (supporting `1080p`, `1440p`, `4k`/`2160p`, custom dimensions, `fp16` tiled inference, and audio-preserving `ffmpeg` video output) wired into fleet routing (`upscale-torch` / `image.upscale`).
+- **Cleaner Model Library Categories & Toolbar Layout.** Separates Model Library categories into `Image`, `Video`, `Upscalers`, `TTS`, `Music / SFX`, `Transcription`, `Chat`, `Vision`, and `Embeddings` with an unclipped horizontally scrollable segmented switcher and compact header strip.
+
+### Technical notes
+- Upscaler worker & manifests (`components/upscale/`): pure PyTorch `RRDBNet` (`512×512` tiled MPS with `pad=32`), model manifests `realesrgan-x4plus-anime-6b` (`default`) and `realesrgan-x4plus`, staging/packaging integration (`packaging/upscale_worker.py`, `packaging/stage_voice.py`, `packaging/hub_worker.py`), and fleet relay routes (`POST /api/hub/fleet/nodes/{node_id}/upscale`).
+- Native macOS UI (`native/StudioAPI.swift`, `native/StudioViews.swift`): `ModelLibraryCategory` + `modelLibrarySections(...)`, scrollable `HubSegmentedControl` (`sizing: .stablePerLabel`), ready-count capsules per section, and toggleable Library folder drawer.
+
 ## 0.6.266 — 2026-12-04
 
 - **More reliable connections, Claim Pool setup, and operator controls.** Hub Studio KH now preserves last-good jobs, downloads, and token state during partial refreshes, discovers Gateway Studio KH automatically (defaulting to port `8787` or `~/.kh/gateway-endpoint.json`), exposes native Claim Pool settings, and adds clean startup-service stop and model-preset apply routes.

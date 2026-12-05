@@ -1400,6 +1400,7 @@ struct StudioContent: View {
     @State private var setupDownloadsShown = false
     @State private var modelFilter = "All functions"
     @State private var installedOnly = false
+    @State private var libraryFolderShown = false
     @State private var selectedModel: String?
     /// The Studios whose Models section the operator has folded away. A search ignores this, so a
     /// result can never stay hidden inside a collapsed section.
@@ -1632,7 +1633,7 @@ struct StudioContent: View {
     }
     private var filteredModels: [NativeModel] {
         workspace.models.filter { model in
-            (modelFilter == "All functions" || model.function.rawValue == modelFilter) &&
+            (modelFilter == "All functions" || model.libraryCategory.rawValue == modelFilter) &&
             (!installedOnly || model.cached) &&
             (modelSearch.isEmpty || model.label.localizedCaseInsensitiveContains(modelSearch) || model.repo.localizedCaseInsensitiveContains(modelSearch))
         }
@@ -4879,63 +4880,54 @@ struct StudioContent: View {
     private static let modelsListMinWidth: Double = 360
     private static let modelsListMaxWidth: Double = 720
 
-    private var modelSections: [NativeModelSection] {
-        workspace.modelSections(search: modelSearch, installedOnly: installedOnly)
+    private var modelSections: [NativeModelLibrarySection] {
+        workspace.modelLibrarySections(search: modelSearch, installedOnly: installedOnly)
     }
 
-    /// The functions the tab bar offers: the ones this library actually holds a model for.
-    ///
-    /// A Studio with nothing in it is not a tab. It used to be a heading with nothing under it
-    /// ("Video — 0 models"), which is the row of nothing the owner asked to be rid of, and a tab
-    /// that only says zero is the same row. The one exception is the Studio the operator arrived
-    /// from — the generator pages' "Manage … Models" rows land here — because a tab that vanished
-    /// under the click that chose it reads as a broken button.
-    ///
-    /// The order is the app's own (`StudioPage.createOrder`, the sidebar's), so a Studio added to
-    /// the enum is placed without an edit here, and one the order does not name still gets a tab.
-    private var modelTabFunctions: [StudioFunction] {
-        var available = StudioFunction.allCases.filter(modelLibraryHolds)
-        if let chosen = StudioFunction(rawValue: modelFilter), !available.contains(chosen) {
+    private var modelTabCategories: [ModelLibraryCategory] {
+        var available = ModelLibraryCategory.allCases.filter(modelLibraryHolds)
+        if let chosen = ModelLibraryCategory(rawValue: modelFilter), !available.contains(chosen) {
             available.append(chosen)
         }
-        let placed = StudioPage.createOrder.filter { available.contains($0) }
-        return placed + available.filter { !StudioPage.createOrder.contains($0) }
+        return available
     }
 
-    /// Whether this library holds any model for a function at all — before the search and before
+    /// Whether this library holds any model for a category at all — before the search and before
     /// "Installed only", so a tab cannot vanish under the operator's own typing.
-    private func modelLibraryHolds(_ function: StudioFunction) -> Bool {
-        workspace.modelSections(search: "", installedOnly: false)
-            .first { $0.function == function }?.models.isEmpty == false
+    private func modelLibraryHolds(_ category: ModelLibraryCategory) -> Bool {
+        workspace.modelLibrarySections(search: "", installedOnly: false)
+            .first { $0.category == category }?.models.isEmpty == false
     }
 
-    /// The one tab bar: every function, with the count this view would show under it.
+    /// The scrollable category bar: clean separated tabs for TTS, Music / SFX, Image, Video,
+    /// Transcription, Upscalers, Chat, Vision, and Embeddings without horizontal squishing.
     private var modelTabs: some View {
-        let counts = modelSections.reduce(into: [StudioFunction: Int]()) { $0[$1.function] = $1.models.count }
+        let counts = modelSections.reduce(into: [ModelLibraryCategory: Int]()) { $0[$1.category] = $1.models.count }
         let total = counts.values.reduce(0, +)
-        let icons = windowWidth >= 980
         var items = [HubSegmentItem(tag: "All functions", label: "All \(total)",
-                                    symbol: icons ? "square.grid.2x2" : nil)]
-        for function in modelTabFunctions {
-            let label = "\(StudioPage.page(for: function)?.title ?? function.rawValue) \(counts[function] ?? 0)"
-            items.append(HubSegmentItem(tag: function.rawValue, label: label,
-                                        symbol: icons ? function.symbol : nil))
+                                    symbol: "square.grid.2x2")]
+        for category in modelTabCategories {
+            let label = "\(category.title) \(counts[category] ?? 0)"
+            items.append(HubSegmentItem(tag: category.rawValue, label: label,
+                                        symbol: category.symbol))
         }
-        return HubSegmentedControl(
-            selection: $modelFilter,
-            items: items,
-            controlSize: icons ? .regular : .small,
-            accessibilityLabel: "Function"
-        )
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HubSegmentedControl(
+                selection: $modelFilter,
+                items: items,
+                sizing: .stablePerLabel,
+                controlSize: .regular,
+                accessibilityLabel: "Model category"
+            )
+        }
     }
 
-    /// The sections the list draws: every Studio with something in it under "All", the chosen
-    /// Studio's own section under a function's tab. A section with nothing under it is drawn
-    /// nowhere — an empty heading is the row of nothing the owner asked to be rid of.
-    private var modelSectionsToShow: [NativeModelSection] {
+    /// The sections the list draws: every category with something in it under "All", or the chosen
+    /// category under its tab.
+    private var modelSectionsToShow: [NativeModelLibrarySection] {
         modelSections.filter { section in
             !section.models.isEmpty
-                && (modelFilter == "All functions" || section.function.rawValue == modelFilter)
+                && (modelFilter == "All functions" || section.category.rawValue == modelFilter)
         }
     }
 
@@ -4988,34 +4980,42 @@ struct StudioContent: View {
     ///
     /// A search opens every section it matched: a result hidden inside a collapsed section is a
     /// result the operator cannot see, which is the one thing a search must never do.
-    private func isModelSectionExpanded(_ function: StudioFunction) -> Bool {
+    private func isModelSectionExpanded(_ category: ModelLibraryCategory) -> Bool {
         !modelSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !collapsedModelSections.contains(function.id)
+            || !collapsedModelSections.contains(category.id)
     }
 
-    private func modelSectionHeader(_ section: NativeModelSection) -> some View {
+    private func modelSectionHeader(_ section: NativeModelLibrarySection) -> some View {
         Button {
-            if collapsedModelSections.contains(section.function.id) {
-                collapsedModelSections.remove(section.function.id)
+            if collapsedModelSections.contains(section.category.id) {
+                collapsedModelSections.remove(section.category.id)
             } else {
-                collapsedModelSections.insert(section.function.id)
+                collapsedModelSections.insert(section.category.id)
             }
         } label: {
             HStack(spacing: HubSpace.s) {
                 Image(systemName: "chevron.right")
                     .font(HubType.captionStrong)
-                    .rotationEffect(.degrees(isModelSectionExpanded(section.function) ? 90 : 0))
+                    .rotationEffect(.degrees(isModelSectionExpanded(section.category) ? 90 : 0))
                 Image(systemName: section.symbol)
-                Text(StudioPage.page(for: section.function)?.title ?? section.header)
+                    .foregroundStyle(.secondary)
+                Text(section.title)
                     .font(HubType.rowTitle)
                 Spacer()
+                Text("\(section.installedCount) / \(section.models.count) ready")
+                    .font(HubType.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
             }
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(section.header)
-        .accessibilityHint(isModelSectionExpanded(section.function)
-                           ? "Collapse this Studio" : "Expand this Studio")
+        .accessibilityLabel(section.title)
+        .accessibilityHint(isModelSectionExpanded(section.category)
+                           ? "Collapse \(section.title)" : "Expand \(section.title)")
         .id(section.id)
     }
 
@@ -5036,7 +5036,7 @@ struct StudioContent: View {
     private func modelListRow(_ model: NativeModel) -> some View {
         let chip = modelStateChip(model)
         return HStack(spacing: HubSpace.m) {
-            Image(systemName: model.function.symbol).foregroundStyle(.secondary).frame(width: 22)
+            Image(systemName: model.libraryCategory.symbol).foregroundStyle(.secondary).frame(width: 22)
             VStack(alignment: .leading, spacing: HubSpace.xs) {
                 Text(model.label).font(HubType.rowTitle)
                 // Under "All" the second line is the Studio the model belongs to. Inside that
@@ -5078,7 +5078,7 @@ struct StudioContent: View {
     /// the size the catalogue states — the same figure the details pane labels "Estimated size".
     private func modelRowDetail(_ model: NativeModel) -> String? {
         var parts: [String] = []
-        if modelFilter == "All functions" { parts.append(model.function.rawValue) }
+        if modelFilter == "All functions" { parts.append(model.libraryCategory.title) }
         if let size = model.sizeGB { parts.append(String(format: "%.2f GB", size)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -5879,7 +5879,17 @@ struct StudioContent: View {
                 TextField("Search models", text: $modelSearch).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                     .onExitCommand { modelSearch = "" }
                 Toggle("Installed only", isOn: $installedOnly).toggleStyle(.checkbox).fixedSize()
-                Spacer(minLength: HubSpace.xl)
+                Spacer(minLength: HubSpace.m)
+                if studio.hasLibrary, !studio.libraryFolderExists {
+                    StatusBadge(text: "Drive disconnected", status: .warn, symbol: "exclamationmark.triangle.fill")
+                }
+                Button {
+                    libraryFolderShown.toggle()
+                } label: {
+                    Label("Library folder", systemImage: "folder")
+                        .font(HubType.caption)
+                }
+                .hubRowControl()
             }
 
             // One tab per function, each with the count this view would show. This replaced a
@@ -5889,15 +5899,23 @@ struct StudioContent: View {
 
             // Where the models actually live is a diagnostic, not a headline: one summary line, the
             // whole path on demand. "Where did my model folder go" is still answered here.
-            DiagnosticDetails(title: "Library", summary: "where models are stored") {
-                DiagnosticValue(label: "Folder", value: studio.configuration.modelsDirectory?.path)
-                if studio.hasLibrary, !studio.libraryFolderExists {
-                    Text("The folder is not on this Mac right now — reconnect the drive or choose another library in Settings.")
-                        .font(HubType.caption).foregroundStyle(HubStatus.warn.textColor)
-                        .fixedSize(horizontal: false, vertical: true)
+            if libraryFolderShown || (studio.hasLibrary && !studio.libraryFolderExists) {
+                HStack(spacing: HubSpace.m) {
+                    DiagnosticValue(label: "Folder", value: studio.configuration.modelsDirectory?.path)
+                    if studio.hasLibrary, !studio.libraryFolderExists {
+                        Text("Drive disconnected — reconnect it or choose another folder in Settings.")
+                            .font(HubType.caption).foregroundStyle(HubStatus.warn.textColor)
+                    }
+                    Spacer(minLength: 0)
+                    if studio.hasLibrary {
+                        Button("Reveal") { _ = studio.revealLibrary() }.hubRowControl()
+                    }
                 }
+                .padding(.horizontal, HubSpace.m)
+                .padding(.vertical, HubSpace.s)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: HubRadius.card))
+                .overlay(RoundedRectangle(cornerRadius: HubRadius.card).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
             }
-            .frame(maxWidth: 560, alignment: .leading)
 
             // Downloads sit above the list as one compact strip: a section below it took height
             // from the catalogue and left the last visible row cut in half (critic, 2026-11-13).
@@ -5962,9 +5980,9 @@ struct StudioContent: View {
                 // Two different nothings. A Studio whose catalogue lists no model at all is a fact
                 // about the Hub, and "clear the search" would point at a control that changes
                 // nothing; that tab exists only because the operator arrived from that Studio.
-                if let chosen = StudioFunction(rawValue: modelFilter), !modelLibraryHolds(chosen) {
+                if let chosen = ModelLibraryCategory(rawValue: modelFilter), !modelLibraryHolds(chosen) {
                     HStack(spacing: HubSpace.m) {
-                        Text("\(StudioPage.page(for: chosen)?.title ?? chosen.rawValue) has no model in this library yet. It will appear here when the Hub offers one.")
+                        Text("\(chosen.title) has no model in this library yet. It will appear here when the Hub offers one.")
                             .font(HubType.secondary).foregroundStyle(.secondary)
                         Button("Set Up This Mac") { studio.select(.setup) }.hubRowControl()
                         Spacer()
@@ -5989,7 +6007,7 @@ struct StudioContent: View {
                     // tab the tab is the heading, and a second one would only repeat it.
                     ForEach(modelSectionsToShow) { section in
                         Section {
-                            if isModelSectionExpanded(section.function) {
+                            if isModelSectionExpanded(section.category) {
                                 ForEach(section.models) { model in modelListRow(model) }
                             }
                         } header: {

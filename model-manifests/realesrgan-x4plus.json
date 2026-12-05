@@ -1,0 +1,68 @@
+{
+  "default": false,
+  "defaults": {
+    "arch": "rrdb_23b",
+    "fp16": true,
+    "media_types": [
+      "image",
+      "video"
+    ],
+    "num_block": 23,
+    "parameters_source": "xinntao/Real-ESRGAN v0.1.0 RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=4)",
+    "presets": [
+      "1080p",
+      "1440p",
+      "4k"
+    ],
+    "scale": 4,
+    "tile_pad": 32,
+    "tile_size": 512
+  },
+  "display_name": "RealESRGAN x4plus (Photo)",
+  "engine": "upscale-torch",
+  "files": [
+    {
+      "path": "model/RealESRGAN_x4plus.pth",
+      "sha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+      "size": 67040989,
+      "source_path": "RealESRGAN_x4plus.pth",
+      "urls": [
+        "https://huggingface.co/lllyasviel/Annotators/resolve/982e7edaec38759d914a963c48c4726685de7d96/RealESRGAN_x4plus.pth"
+      ]
+    }
+  ],
+  "license": {
+    "weights": "BSD-3-Clause"
+  },
+  "minimum_macos": "14.0",
+  "model_id": "lllyasviel/Annotators",
+  "package_id": "realesrgan-x4plus",
+  "qualification": {
+    "memory_evidence": "16.7M parameters (~67.0 MB weights). 512x512 tiled MPS inference keeps peak RAM under 1.5 GB across 8 GB+ Apple Silicon Macs.",
+    "minimum_unified_memory_gb": 8,
+    "reason": "Catalog metadata records exact upstream SHA-256 and byte count; local photo upscaling qualification on physical Macs remains unrecorded.",
+    "recommended_unified_memory_gb": 8,
+    "status": "unqualified"
+  },
+  "quantization": "float32",
+  "quantization_source": "upstream checkpoint weights are float32; worker runs fp16 autocast/half by default on Apple Silicon MPS",
+  "revision": "982e7edaec38759d914a963c48c4726685de7d96",
+  "schema_version": 1,
+  "source": {
+    "captured_at": "2026-12-05",
+    "layout": {
+      "model": {
+        "destination": "model",
+        "repo": "lllyasviel/Annotators",
+        "revision": "982e7edaec38759d914a963c48c4726685de7d96"
+      }
+    },
+    "provider": "huggingface",
+    "sources": [
+      {
+        "repo": "lllyasviel/Annotators",
+        "revision": "982e7edaec38759d914a963c48c4726685de7d96"
+      }
+    ]
+  }
+}

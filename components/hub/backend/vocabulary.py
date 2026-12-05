@@ -40,6 +40,8 @@ WORKER_FOR_MODALITY: dict[str, str] = {
     # Image analysis (depth, subject, points, outlines) for Story's effects: synchronous and
     # unleased like Embeddings.
     "vision": "vision",
+    # Local MPS neural upscaler (Real-ESRGAN image/video): runs unleased beside generators.
+    "upscale": "upscale",
 }
 
 # Every modality a node may offer, derived so it cannot drift from the routing table.
@@ -96,6 +98,7 @@ STUDIO_OPERATION: dict[str, str] = {
     "video": "video",
     "embeddings": "embeddings",
     "vision": "vision",
+    "upscale": "upscale",
 }
 
 # The operations the Hub will file a job under when a studio names one of them.

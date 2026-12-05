@@ -1,0 +1,1 @@
+"""Standalone Neural Upscaler application."""

@@ -625,6 +625,8 @@ class ModelManifestCatalogTests(unittest.TestCase):
             "depth-anything-v2-small": "855881450f41103025797c1229db0e4f2497ee2065335c9028116a0637fc14ba",
             "florence-2-base-ft": "053b462afd0d40dfea570c6e769aa9e46425fa290f88cbce6dbea9edef99a23b",
             "florence-2-large-ft": "5e30ad737154f25afb01d524d9f2ba6a4aeb7779cbd9ee1f2b640850fcc0cd56",
+            "realesrgan-x4plus-anime-6b": "50f4f55dd2cc5d33d347dd507c0612971ea8482f98133591cc1fbb29a2bb1c8e",
+            "realesrgan-x4plus": "7afcc46d50efbbed42622f7a88b454201cf744e7ef8f104df4b0726ae9b30ed2",
         }
         # The digest map is the frozen-content half of the invariant: its keys are checked against
         # the manifests on disk (never against a hand-written list), so a package that appears

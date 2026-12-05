@@ -357,6 +357,7 @@ _ENGINE_ROUTE: dict[str, tuple[str, str]] = {
     "video-ltx": ("video", "video"),
     "embed-mlx": ("embeddings", "embeddings"),
     "vision-mlx": ("vision", "vision"),
+    "upscale-torch": ("upscale", "upscale"),
 }
 
 _ENGINE_REGISTRATION_HINT = (
@@ -1503,7 +1504,7 @@ _PEER_NON_WORK_PREFIXES = ("api/generate/jobs/",)
 # A picture's analysis is ~0.1 s of depth and a few seconds of Florence-2 on ~1 GB of weights, so
 # it runs beside the lease holder too (owner rule 2026-10-11: analyse on the Mac that just made the
 # picture, which is usually busy making the next one).
-_PEER_UNLEASED_PATHS = frozenset({"embeddings/v1/embeddings", "vision/v1/vision/analyze"})
+_PEER_UNLEASED_PATHS = frozenset({"embeddings/v1/embeddings", "vision/v1/vision/analyze", "upscale/v1/upscale"})
 
 
 def _peer_lease_policy(path: str) -> str | None:
@@ -6670,6 +6671,41 @@ def create_app(*, start_background: bool = True) -> FastAPI:
                 return JSONResponse(error.body, status_code=error.status)
         return await _proxy_to_worker("vision", "v1/vision/analyze", request,
                                       record=_peer_job_recorder("vision", "v1/vision/analyze"))
+
+    @app.post("/api/hub/fleet/nodes/{node_id}/upscale")
+    async def fleet_node_upscale(node_id: str, request: Request) -> Response:
+        """Forward one neural-upscale request (image or video) to one chosen Mac.
+
+        ``local`` or this controller's own id proxies to its local ``upscale`` worker; a joined
+        Mac relays over the controller-to-node fleet channel while preserving binary PNG/MP4
+        responses.
+        """
+        from .backend import fleet_nodes as fleet
+        wanted = node_id.strip().lower()
+        if wanted not in ("local", fleet.this_machine()["id"].lower()):
+            if control_plane.load_settings().get("role") != "controller":
+                raise HTTPException(404, "this Mac is not a controller, so it has no nodes to reach")
+            try:
+                status_code, resp_headers, raw = await fleet.relay_binary(
+                    wanted,
+                    "POST",
+                    "/upscale",
+                    content=await request.body(),
+                    content_type=request.headers.get("content-type") or "application/json",
+                    timeout=fleet.UPSCALE_RELAY_TIMEOUT,
+                    feature="neural upscaling from the Gateway",
+                )
+                return Response(
+                    content=raw,
+                    status_code=status_code,
+                    media_type=resp_headers.get("content-type") or "application/octet-stream",
+                    headers={
+                        k: v for k, v in resp_headers.items() if k.lower() != "content-type"
+                    },
+                )
+            except fleet.StartupRelayError as error:
+                return JSONResponse(error.body, status_code=error.status)
+        return await _proxy_to_worker("upscale", "v1/upscale", request)
 
     @app.post("/api/hub/chat/completions")
     async def hub_chat_completions(request: Request) -> Response:

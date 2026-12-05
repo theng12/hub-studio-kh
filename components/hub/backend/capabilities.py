@@ -33,6 +33,7 @@ OPERATION_BY_MODALITY = {
     "render": "video.render",
     "embeddings": "text.embedding",
     "vision": "image.analysis",
+    "upscale": "image.upscale",
 }
 
 _IMMUTABLE_REVISION = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{40,64}$")

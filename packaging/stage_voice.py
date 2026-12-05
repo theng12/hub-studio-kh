@@ -180,7 +180,7 @@ HUB_RELEASE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     'runtimes': ('voice', 'image', 'music-yue2'),
     'workers': (
         'hub_worker.py', 'voice_worker.py', 'subtitle_worker.py', 'chat_worker.py',
-        'embeddings_worker.py', 'vision_worker.py', 'music_worker.py', 'yue2_runner.py',
+        'embeddings_worker.py', 'vision_worker.py', 'upscale_worker.py', 'music_worker.py', 'yue2_runner.py',
         'image_worker.py',
     ),
 }
@@ -770,6 +770,20 @@ def _stage_vision(context: dict) -> dict | None:
     }
 
 
+def _stage_upscale(context: dict) -> dict | None:
+    """The Neural Upscaler Studio: MPS tiled image & video upscaling on the shared Voice runtime."""
+    if not context['include_hub']:
+        return None
+    resources = context['resources']
+    source = resources / 'components/upscale'
+    copy_tracked_tree(ROOT / 'components/upscale', source)
+    shutil.copyfile(ROOT / 'packaging/upscale_worker.py', resources / 'upscale_worker.py')
+    return {
+        'source_sha256': tree_digest(source), 'runtime': 'voice',
+        'runtime_sha256': context['runtime_hash'],
+    }
+
+
 def _stage_music(context: dict) -> dict | None:
     if not context['include_hub']:
         return None
@@ -945,6 +959,7 @@ COMPONENT_STAGERS: dict[str, Callable[[dict], dict | None]] = {
     'chat': _stage_chat,
     'embeddings': _stage_embeddings,
     'vision': _stage_vision,
+    'upscale': _stage_upscale,
     'music': _stage_music,
     'image': _stage_image,
     'video': _stage_video,

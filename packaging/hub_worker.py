@@ -251,6 +251,19 @@ def _vision_spec(release: dict, data: Path, runtime: Path, resources: Path) -> d
     }
 
 
+def _upscale_spec(release: dict, data: Path, runtime: Path, resources: Path) -> dict:
+    # Reuses the base runtime (PyTorch MPS, Pillow, numpy) and bundled render-tools ffmpeg.
+    upscale_id = release['components']['upscale'].get('runtime_sha256')
+    if (not (resources / 'upscale_worker.py').is_file()
+            or not (resources / 'components/upscale/app/backend/main.py').is_file()
+            or not _runtime_id(upscale_id)):
+        raise ValueError('Incomplete Upscale worker or release identity')
+    return {
+        'id': 'upscale', 'modality': 'upscale', 'python': runtime / 'bin/python3',
+        'runtime_id': upscale_id, 'outputs': data / 'upscale/outputs', 'extra_args': [],
+    }
+
+
 # One entry per key the release manifest's `components` map may carry, and the only place a
 # studio is registered with the Hub. The Hub spawns exactly what the manifest lists, in the
 # order the manifest lists it; a component with no private child process of its own (the Hub
@@ -267,6 +280,7 @@ COMPONENT_WORKERS: dict[str, Callable[[dict, Path, Path, Path], dict] | None] = 
     'video': _video_spec,
     'embeddings': _embeddings_spec,
     'vision': _vision_spec,
+    'upscale': _upscale_spec,
     # The KH Updater agent runs in this process (`khu_agent.loop`), not as a private child. It is
     # not a top-level manifest component yet: the installer already on every Mac is 0.6.198's and
     # refuses a component name its `runtimePaths` does not know, so the kit rides inside the `hub`

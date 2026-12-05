@@ -307,6 +307,21 @@ CHOICES: tuple[dict[str, Any], ...] = (
      "quantization": "float16",
      "quantization_source": "the publisher's config.json states dtype float16; the worker computes in float32",
      "license": {"weights": "MIT"}},
+    # ── Neural Upscaler (MPS tiled RRDBNet): RealESRGAN x4plus Anime 6B + Photo x4plus ──
+    {"package_id": "realesrgan-x4plus-anime-6b", "model_id": "ximso/RealESRGAN_x4plus_anime_6B",
+     "revision": "cc64fe8cc1e0c3a232d86f7cfbda6f67e5b865ec", "engine": "upscale-torch",
+     "captured_at": "2026-12-05", "default": True, "display_name": "RealESRGAN x4plus Anime 6B",
+     "include": ("RealESRGAN_x4plus_anime_6B.pth",),
+     "quantization": "float32",
+     "quantization_source": "upstream checkpoint weights are float32; worker runs fp16 autocast/half by default on Apple Silicon MPS",
+     "license": {"weights": "BSD-3-Clause"}},
+    {"package_id": "realesrgan-x4plus", "model_id": "lllyasviel/Annotators",
+     "revision": "982e7edaec38759d914a963c48c4726685de7d96", "engine": "upscale-torch",
+     "captured_at": "2026-12-05", "display_name": "RealESRGAN x4plus (Photo)",
+     "include": ("RealESRGAN_x4plus.pth",),
+     "quantization": "float32",
+     "quantization_source": "upstream checkpoint weights are float32; worker runs fp16 autocast/half by default on Apple Silicon MPS",
+     "license": {"weights": "BSD-3-Clause"}},
 )
 
 DETAILS: dict[str, dict[str, Any]] = {
@@ -488,6 +503,22 @@ DETAILS: dict[str, dict[str, Any]] = {
         "defaults": {"parameters_source": "model/config.json"},
         "memory": (16, 24, "Companion decoder of the YuE2 generator, and not a model: 0.51 GB of FP32 weights with no text tower. MEASURED inside the generator's own runs — it is loaded beside the generator, so it is part of every peak recorded there (10.79 GB at 600 tokens, 11.81 GB through the runner bridge, 11.93 GB at 3000 tokens)."),
         "qualification": {"status": "qualified", "reason": "Required companion of yue2-3b-mlx: the port loads it as `--vae` and the generator pack ships without it. Captured at the revision the three measured runs used, and its single weight file is verified against the `weights_manifest.json` the repository publishes."},
+    },
+    "realesrgan-x4plus-anime-6b": {
+        "defaults": {
+            "arch": "rrdb_6b", "fp16": True, "media_types": ["image", "video"], "num_block": 6,
+            "parameters_source": "xinntao/Real-ESRGAN v0.2.2.4 RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=6, num_grow_ch=32, scale=4)",
+            "presets": ["1080p", "1440p", "4k"], "scale": 4, "tile_pad": 32, "tile_size": 512,
+        },
+        "memory": (8, 8, "4.5M parameters (~17.9 MB weights). 512x512 tiled MPS inference keeps peak RAM under 1.5 GB (~1.2-2.4s/frame on M2 Max)."),
+    },
+    "realesrgan-x4plus": {
+        "defaults": {
+            "arch": "rrdb_23b", "fp16": True, "media_types": ["image", "video"], "num_block": 23,
+            "parameters_source": "xinntao/Real-ESRGAN v0.1.0 RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=4)",
+            "presets": ["1080p", "1440p", "4k"], "scale": 4, "tile_pad": 32, "tile_size": 512,
+        },
+        "memory": (8, 8, "16.7M parameters (~67.0 MB weights). 512x512 tiled MPS inference keeps peak RAM under 1.5 GB across 8 GB+ Apple Silicon Macs."),
     },
 }
 

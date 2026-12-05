@@ -1,7 +1,7 @@
 # Studio Hub model manifests
 
-This catalog contains **41** bounded model packages. The files describe
-**193,108,059,159 expected bytes** across the packages; Qwen Base
+This catalog contains **43** bounded model packages. The files describe
+**193,193,038,947 expected bytes** across the packages; Qwen Base
 packages reference the shared `whisper-turbo` package for their internal
 quality check and do not copy its weights again.
 

@@ -40,6 +40,7 @@ _MEDIA_TYPES = {
     "chat": {"application/json", "text/plain"},
     "embeddings": {"application/json"},
     "vision": {"application/json"},
+    "upscale": {"image/png", "image/jpeg", "image/webp", "video/mp4", "application/json"},
 }
 
 # Every media type the Hub is willing to echo at all. A modality the Hub has never been taught

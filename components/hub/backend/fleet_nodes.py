@@ -2674,6 +2674,8 @@ async def relay_render_while_paused(node_id: str, method: str, body: object = No
 TRANSCRIBE_RELAY_TIMEOUT = httpx.Timeout(960.0, connect=4.0)
 #: A relayed picture analysis: four outlines on a slow 8 GB Mac stay well inside this.
 VISION_RELAY_TIMEOUT = httpx.Timeout(150.0, connect=4.0)
+#: A relayed neural upscale (4x image or 12fps video clip across MPS tiles).
+UPSCALE_RELAY_TIMEOUT = httpx.Timeout(1800.0, connect=4.0)
 #: A relayed encode probe waits for the node's own probe wall (600 s in
 #: `render_encode_probes._PROBE_MAX_WALL_SECONDS`) plus the "plus a minute for the hop"
 #: margin TRANSCRIBE_RELAY_TIMEOUT already gives the node's 900 s deadline above.
@@ -2958,6 +2960,70 @@ async def relay_model(node_id: str, method: str, path: str, *, payload: Any = No
         body.setdefault("detail", f"that Mac answered HTTP {response.status_code}")
         raise StartupRelayError(response.status_code, body)
     return {**body, "node": wanted}
+
+
+async def relay_binary(
+    node_id: str,
+    method: str,
+    path: str,
+    *,
+    content: bytes,
+    content_type: str = "",
+    timeout: httpx.Timeout = UPSCALE_RELAY_TIMEOUT,
+    feature: str = "neural upscaling from the Gateway",
+    client: httpx.AsyncClient | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Relay a request to a joined node's ``local`` route and preserve raw binary or JSON bytes."""
+    wanted = str(node_id or "").strip().lower()
+    node = _read().get(wanted)
+    if node is None:
+        raise StartupRelayError(404, {"ok": False, "code": "UNKNOWN_NODE",
+                                      "detail": f"this controller has no joined Mac {node_id!r}"})
+    owned = client is None
+    if owned:
+        client = _probe_client()
+    try:
+        headers = {"Content-Type": content_type} if content_type else {}
+        response = await client.request(
+            method,
+            f"{node.get('address') or ''}/api/hub/fleet/nodes/local{path}",
+            timeout=_dial_timeout(node, timeout),
+            content=content,
+            headers=headers,
+        )
+    except httpx.HTTPError as exc:
+        raise StartupRelayError(
+            502,
+            {
+                "ok": False,
+                "code": "NODE_UNREACHABLE",
+                "reason": _unreachable_reason(exc),
+                "detail": "that Mac did not answer, so nothing ran there - try again when it is back",
+            },
+        ) from exc
+    finally:
+        if owned:
+            await client.aclose()
+    if response.status_code in (401, 403, 405):
+        raise StartupRelayError(502, {
+            "ok": False, "code": "NODE_REFUSED",
+            "detail": f"that Mac refused: its Studio Hub is older than {feature}, or it holds a "
+                      "different Fleet token. Update it first."})
+    if not response.is_success:
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        body = {"ok": False, **body}
+        body.setdefault("detail", f"that Mac answered HTTP {response.status_code}")
+        raise StartupRelayError(response.status_code, body)
+    resp_headers = {
+        k: v for k, v in response.headers.items()
+        if k.lower() in {"content-type", "x-upscale-meta"}
+    }
+    return response.status_code, resp_headers, response.content
 
 
 async def read_node(node_id: str, path: str, *, limit_bytes: int = 4 * 1024 * 1024,
